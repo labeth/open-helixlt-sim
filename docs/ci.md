@@ -35,8 +35,10 @@ the Rust workspaces; it names the scripts that a person runs, with the reason. T
 
 ## Known to fail
 
-On 28 December 2026 this is red.
+On 28 December 2026 no check that runs on every push is known to fail.
 
-| Check | Where it runs | Why |
-|---|---|---|
-| `model`, code health | every push | 100 findings, in 32 files below the floor of 10.0, that the committed baseline does not hold |
+## Known debt
+
+`model/health-baseline.json` lists 100 findings on code health in 32 files below the floor of 10.0. All were there before
+28 December 2026. The project owner accepted on that day that they are listed openly as debt (ADR-SIM-HEALTH-DEBT-RELEASE);
+nobody has gone through the single findings. A new or worse finding fails the job `model`, and the list may only get shorter.

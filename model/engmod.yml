@@ -174,5 +174,5 @@ health:
   - fuzz/target/**
   baseline:
     file: health-baseline.json
-    decision: DEC-SIM-HEALTH-BASELINE
-  policyDecision: ADR-SIM-NO-REQUIREMENT-DEFERS
+    decision: ADR-SIM-HEALTH-DEBT-RELEASE
+  policyDecision: ADR-SIM-HEALTH-DEBT-RELEASE

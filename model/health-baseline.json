@@ -1,4 +1,605 @@
 {
   "schema": "engmod-health-baseline/1",
-  "entries": []
+  "entries": [
+    {
+      "path": "crates/adsp2146x/src/spi.rs",
+      "function": "Adsp2146x.master_continue",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/armv7m/src/cpu.rs",
+      "function": "Cpu.new",
+      "code": "health.large_method",
+      "value": 50
+    },
+    {
+      "path": "crates/armv7m/src/scs.rs",
+      "function": "an_mpu_window_has_the_same_permissions_throughout",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/assemble.rs",
+      "function": "build",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/board/src/cosim.rs",
+      "function": "Board.quantum_end",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/host.rs",
+      "function": "HostBus.bad_access",
+      "code": "health.bumpy_road",
+      "value": 2
+    },
+    {
+      "path": "crates/board/src/host.rs",
+      "function": "HostBus.bad_access",
+      "code": "health.complex_conditional",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/host.rs",
+      "function": "HostBus.bad_access",
+      "code": "health.complex_method",
+      "value": 12
+    },
+    {
+      "path": "crates/board/src/host.rs",
+      "function": "HostBus.peripheral_write",
+      "code": "health.complex_conditional",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/host.rs",
+      "function": "HostChip.apply_resets",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/board/src/host.rs",
+      "function": "HostChip.apply_resets",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/host.rs",
+      "function": "HostChip.cores_step",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/board/src/host.rs",
+      "function": "HostChip.new",
+      "code": "health.large_method",
+      "value": 53
+    },
+    {
+      "path": "crates/board/src/host.rs",
+      "function": "HostChip.run_core",
+      "code": "health.large_method",
+      "value": 53
+    },
+    {
+      "path": "crates/board/src/host.rs",
+      "function": "HostMem.crosses_wrap",
+      "code": "health.complex_conditional",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/host/dump.rs",
+      "function": "HostChip.dump_blocks",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/host/leave.rs",
+      "function": "HostChip.loader_reads_now",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/board/src/host/restart.rs",
+      "function": "Cause.text",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/board/src/host/restart.rs",
+      "function": "HostChip.chip_was_reset",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/board/src/host/restart.rs",
+      "function": "HostChip.choose_copy",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/host/restart.rs",
+      "function": "HostChip.leave_card",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/host/restart.rs",
+      "function": "HostChip.load_and_start",
+      "code": "health.bumpy_road",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/host/restart.rs",
+      "function": "HostChip.load_and_start",
+      "code": "health.complex_method",
+      "value": 12
+    },
+    {
+      "path": "crates/board/src/host/restart.rs",
+      "function": "HostChip.model_stop",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/board/src/host/restart_tests.rs",
+      "function": "a_core_hangs_for_a_time",
+      "code": "health.large_method",
+      "value": 55
+    },
+    {
+      "path": "crates/board/src/host/restart_tests.rs",
+      "function": "accesses_to_nonvolatile_memory_are_logged",
+      "code": "health.large_method",
+      "value": 53
+    },
+    {
+      "path": "crates/board/src/host/restart_tests.rs",
+      "function": "card_fails_in_a_bus_mode",
+      "code": "health.large_assertion_block",
+      "value": 6
+    },
+    {
+      "path": "crates/board/src/host/restart_tests.rs",
+      "function": "card_faults",
+      "code": "health.large_method",
+      "value": 65
+    },
+    {
+      "path": "crates/board/src/host/restart_tests.rs",
+      "function": "loader_chooses_a_copy",
+      "code": "health.large_assertion_block",
+      "value": 5
+    },
+    {
+      "path": "crates/board/src/host/restart_tests.rs",
+      "function": "the_loader_sees_read_errors_of_the_card",
+      "code": "health.large_method",
+      "value": 65
+    },
+    {
+      "path": "crates/board/src/host/restart_tests.rs",
+      "function": "the_trace_is_complete",
+      "code": "health.large_assertion_block",
+      "value": 5
+    },
+    {
+      "path": "crates/board/src/host/restart_tests.rs",
+      "function": "the_trace_is_complete",
+      "code": "health.large_method",
+      "value": 57
+    },
+    {
+      "path": "crates/board/src/host/trace.rs",
+      "function": "CardTrace.command",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/board/src/host/trace.rs",
+      "function": "CardTrace.sim",
+      "code": "health.excess_arguments",
+      "value": 4
+    },
+    {
+      "path": "crates/board/src/host/watch.rs",
+      "function": "HostChip.settle",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/hostmodel.rs",
+      "function": "BadAccess.parse",
+      "code": "health.complex_method",
+      "value": 10
+    },
+    {
+      "path": "crates/board/src/hostmodel.rs",
+      "function": "LoaderModel.set",
+      "code": "health.complex_method",
+      "value": 18
+    },
+    {
+      "path": "crates/board/src/hostmodel.rs",
+      "function": "ResetModel.set",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/board/src/hostmodel.rs",
+      "function": "Usb0Faults.parse",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/board/src/hostmodel.rs",
+      "function": "loader_options_parse",
+      "code": "health.large_assertion_block",
+      "value": 7
+    },
+    {
+      "path": "crates/board/src/hostmodel.rs",
+      "function": "memory_options_parse",
+      "code": "health.large_assertion_block",
+      "value": 5
+    },
+    {
+      "path": "crates/board/src/hostmodel.rs",
+      "function": "parse_timing",
+      "code": "health.complex_method",
+      "value": 10
+    },
+    {
+      "path": "crates/board/src/panel.rs",
+      "function": "PanelChip.run",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/board/src/panel.rs",
+      "function": "PanelChip.run",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/board/src/script.rs",
+      "function": "host_action",
+      "code": "health.complex_method",
+      "value": 11
+    },
+    {
+      "path": "crates/board/src/script.rs",
+      "function": "host_and_port_actions_parse",
+      "code": "health.large_method",
+      "value": 55
+    },
+    {
+      "path": "crates/board/src/script.rs",
+      "function": "parse_action",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/board/src/script.rs",
+      "function": "usb_port",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/devices/src/emmc.rs",
+      "function": "Emmc.cmd1",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/devices/src/emmc.rs",
+      "function": "Emmc.command",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/devices/src/emmc.rs",
+      "function": "Emmc.set_stuck_busy",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/devices/src/emmc.rs",
+      "function": "Emmc.store_block",
+      "code": "health.bumpy_road",
+      "value": 2
+    },
+    {
+      "path": "crates/devices/src/emmc.rs",
+      "function": "Emmc.store_block",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/devices/src/store.rs",
+      "function": "CowStore.read",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/helixlt-sim/src/compare.rs",
+      "function": "only_the_commit_may_differ.dir",
+      "code": "health.excess_arguments",
+      "value": 4
+    },
+    {
+      "path": "crates/helixlt-sim/src/compare.rs",
+      "function": "only_the_commit_may_differ.dir",
+      "code": "health.primitive_obsession",
+      "value": 4
+    },
+    {
+      "path": "crates/helixlt-sim/src/emmc_read_error.rs",
+      "function": "errors_are_set_reported_and_checked_on_resume",
+      "code": "health.large_method",
+      "value": 58
+    },
+    {
+      "path": "crates/helixlt-sim/src/hostopts.rs",
+      "function": "HostArgs.model",
+      "code": "health.complex_method",
+      "value": 10
+    },
+    {
+      "path": "crates/helixlt-sim/src/hostopts.rs",
+      "function": "Record.drain",
+      "code": "health.bumpy_road",
+      "value": 2
+    },
+    {
+      "path": "crates/helixlt-sim/src/hostopts.rs",
+      "function": "Record.drain",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/helixlt-sim/src/hostopts.rs",
+      "function": "options_reach_the_model_and_the_line",
+      "code": "health.large_assertion_block",
+      "value": 5
+    },
+    {
+      "path": "crates/helixlt-sim/src/hostopts.rs",
+      "function": "options_reach_the_model_and_the_line",
+      "code": "health.large_method",
+      "value": 98
+    },
+    {
+      "path": "crates/helixlt-sim/src/run.rs",
+      "function": "open_usbip",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/helixlt-sim/src/run.rs",
+      "function": "run",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/helixlt-sim/src/run.rs",
+      "function": "run",
+      "code": "health.large_method",
+      "value": 70
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "Judge.pc_hit",
+      "code": "health.bumpy_road",
+      "value": 2
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "Judge.pc_hit",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "Judge.usb_event",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "Watch.look",
+      "code": "health.bumpy_road",
+      "value": 2
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "Watch.look",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "Watch.open",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "a_milestone_missing_since_another",
+      "code": "health.large_method",
+      "value": 62
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "cond",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "pc_cond",
+      "code": "health.complex_method",
+      "value": 8
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "since_with_count_time_core_and_every_kind_of_rule",
+      "code": "health.large_method",
+      "value": 75
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "usb_events_since_and_before",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/helixlt-sim/src/verdict.rs",
+      "function": "usb_events_since_and_before",
+      "code": "health.large_method",
+      "value": 59
+    },
+    {
+      "path": "crates/helixlt-sim/tests/cli.rs",
+      "function": "pin_writes_and_panel_lines",
+      "code": "health.large_method",
+      "value": 58
+    },
+    {
+      "path": "crates/lpc43xx/src/chip.rs",
+      "function": "Periphs.new",
+      "code": "health.large_method",
+      "value": 50
+    },
+    {
+      "path": "crates/lpc43xx/src/chip.rs",
+      "function": "a_look_is_a_read_that_changes_nothing",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/lpc43xx/src/clocks.rs",
+      "function": "Cgu.write",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/lpc43xx/src/clocks.rs",
+      "function": "a_pll_waits_for_the_crystal",
+      "code": "health.large_assertion_block",
+      "value": 6
+    },
+    {
+      "path": "crates/lpc43xx/src/pinwatch.rs",
+      "function": "analogue_selects_count",
+      "code": "health.large_assertion_block",
+      "value": 6
+    },
+    {
+      "path": "crates/lpc43xx/src/reset.rs",
+      "function": "flags_after_a_watchdog_reset",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/lpc43xx/src/reset.rs",
+      "function": "nonvolatile_blocks",
+      "code": "health.large_assertion_block",
+      "value": 5
+    },
+    {
+      "path": "crates/lpc43xx/src/sdmmc.rs",
+      "function": "Sdmmc.read_ready",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/lpc43xx/src/sdmmc.rs",
+      "function": "Sdmmc.start_data",
+      "code": "health.large_method",
+      "value": 50
+    },
+    {
+      "path": "crates/lpc43xx/src/sdmmc.rs",
+      "function": "the_card_needs_power_and_the_same_width",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/lpc43xx/src/wwdt.rs",
+      "function": "writes_take_three_cycles_of_the_watchdog_clock.at",
+      "code": "health.excess_arguments",
+      "value": 4
+    },
+    {
+      "path": "crates/sharc/src/fast.rs",
+      "function": "JitKey.fits",
+      "code": "health.complex_conditional",
+      "value": 3
+    },
+    {
+      "path": "crates/sharc/src/fast.rs",
+      "function": "Sharc.guard_range",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/sharc/tests/differential.rs",
+      "function": "Gen.dsp_loops",
+      "code": "health.complex_method",
+      "value": 9
+    },
+    {
+      "path": "crates/sharc/tests/differential.rs",
+      "function": "Gen.dsp_loops",
+      "code": "health.deep_nesting",
+      "value": 3
+    },
+    {
+      "path": "crates/sharc/tests/differential.rs",
+      "function": "assert_same_memory",
+      "code": "health.bumpy_road",
+      "value": 2
+    },
+    {
+      "path": "crates/sim-core/src/snaptext.rs",
+      "function": "'a mut Lines.serialize_newtype_variant",
+      "code": "health.excess_arguments",
+      "value": 4
+    },
+    {
+      "path": "crates/sim-core/src/snaptext.rs",
+      "function": "'a mut Lines.serialize_newtype_variant",
+      "code": "health.primitive_obsession",
+      "value": 3
+    },
+    {
+      "path": "crates/sim-core/src/snaptext.rs",
+      "function": "'a mut Lines.serialize_struct_variant",
+      "code": "health.excess_arguments",
+      "value": 4
+    },
+    {
+      "path": "crates/sim-core/src/snaptext.rs",
+      "function": "'a mut Lines.serialize_struct_variant",
+      "code": "health.primitive_obsession",
+      "value": 4
+    },
+    {
+      "path": "crates/sim-core/src/snaptext.rs",
+      "function": "'a mut Lines.serialize_tuple_variant",
+      "code": "health.excess_arguments",
+      "value": 4
+    },
+    {
+      "path": "crates/sim-core/src/snaptext.rs",
+      "function": "'a mut Lines.serialize_tuple_variant",
+      "code": "health.primitive_obsession",
+      "value": 4
+    }
+  ]
 }

@@ -616,3 +616,22 @@ decisions:
   consequences:
   - The files are marked piece by piece, after the specifications.
   - A fact taken from a specification cites its section, which names the origin.
+- id: ADR-SIM-HEALTH-DEBT-RELEASE
+  title: The code health findings of the first public state are recorded as debt
+  status: accepted
+  date: '2026-12-28'
+  acceptedBy:
+    actor: ACT-OWNER
+    date: '2026-12-28'
+    statement: 'The owner accepted this decision on 2026-12-28, in conversation; an AI agent wrote it down: the findings are
+      recorded openly as known debt. The owner did not review the single findings.'
+    independence: other-person
+  context: 'enghealth scan reports 100 findings in 32 files below the floor of 10.0 that the committed baseline does not
+    hold. DEC-SIM-HEALTH-BASELINE accepted what existed when the check was turned on; its list has since become empty, and these came
+    later. Until they are recorded or mended the job model is red on every push. Written by an AI agent; no person has
+    reviewed the single findings.'
+  decision: 'Record these 100 findings in model/health-baseline.json, written by enghealth baseline write at tier product.
+    No limit changes: a new or worsened finding is an error, and the list may only shrink.'
+  consequences:
+  - The findings still count in the score, and each is mended when its code is next changed for another reason.
+  - Accepting this decision was the owner's call; the owner accepted it on 2026-12-28 (acceptedBy).

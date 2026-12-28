@@ -32,3 +32,13 @@ Kani, fuzz, coverage and the formal checks) run on the weekly schedule and by ha
 `scripts/test_reachable.py` fails when no job calls one of the scripts, or runs the tests of one of
 the Rust workspaces; it names the scripts that a person runs, with the reason. The policy test
 `workflow_files_parse` fails if a workflow file is not valid YAML, because GitHub then runs nothing.
+
+## Known to fail
+
+On 28 December 2026 these are red.
+
+| Check | Where it runs | Why |
+|---|---|---|
+| `model`, validation | every push | terms and events that the catalogue does not know, requirements with more than one "shall" |
+| `model`, code health | every push | files below the floor of 10.0 |
+| `lint`, the ratchet | every push | 8 casts more than the baseline allows, 5 in `adsp2146x` and 3 in `sharc`; they came with corrections of the DSP model |

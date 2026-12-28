@@ -175,6 +175,15 @@ recorded times without a socket and drops the device's replies. A replay of the 
 inputs gives the same results as the recorded run, so a recorded update session can be run
 again to compare builds (`scripts/compare-builds.sh`).
 
+`--usbip-end TIME` (with either) ends the run that much simulated time after the client closed
+its session, as `--time` ends one, so a live run and its replay end at the same moment. A session is
+a connection that has imported the device; a request for the device list is none. If a client
+imports again before the time is over, the run goes on, and the time counts from the close of
+that session. `--time` (1 s unless given) or `--forever` applies as well: the earlier end counts.
+Without a session that is closed the run ends by `--time` alone. The log says when the session was
+closed and when the run will end (`usbip-end: ...`), and `run-config:` names the option. It cannot be
+used in a run that starts from a snapshot.
+
 ## 6a. Long runs: checkpoints and resume
 
 Build with `--features snapshot`. `--checkpoint FILE,every=TIME` saves the whole board every TIME
@@ -370,6 +379,7 @@ These say how the unit around the firmware may behave. Without them nothing chan
 | `wdtof=keep\|clear\|set` | the watchdog's flag when the image starts |
 | `clocks=spec\|reset\|rom\|NMHz` | the clocks it sets up: spec 02 §3 (204 MHz); none (12 MHz, internal oscillator); those of the boot ROM (cores 96 MHz, the rest 12 MHz); spec 02 §3 with PLL1 at N MHz, up to 204 |
 | `clocks-off=NAME+NAME`, `reg=ADDR:VALUE` | branch clocks it leaves off, any other register (repeatable), also the M4's own from 0xE000E000 on: NVIC, SysTick, SCB (SCR: `reg=0xE000ED10:2` leaves SLEEPONEXIT set) |
+| `reg-delay=TIME` | time between the last of these writes and the first instruction of the image; the watchdog and the timers run on in it. Needs `reg=` |
 | `primask=0\|1` | `1`: the image starts with PRIMASK set |
 | `m0=held\|ADDR`, `m0-reg=ADDR:VALUE` | the M0 in reset, or running a program of the loader's at ADDR (512 bytes, a multiple of 4096); writes to that M0's own registers (repeatable) |
 | `word18=ignore\|stack\|clear:BYTES` | what it does with word 0x18 of the image |
@@ -381,12 +391,27 @@ These say how the unit around the firmware may behave. Without them nothing chan
 | `crystal=250us\|TIME\|never`, `pll-lock=50us\|TIME` | from switching the crystal on to its clock; from a PLL's power-up, or its input's first clock, to LOCK |
 | `freq-mon=100\|PERCENT\|never` | what the CGU's frequency measurement finds, in per cent of the truth; `never`: MEAS stays 1 |
 | `--usb-refuse-flush N` | USB0 refuses the first N writes of ENDPTFLUSH that name a primed endpoint, as when a packet is in progress (UM10503 §24.10.11.5): ENDPTSTAT still shows it |
+| `--usb0 no-clock` | CLK_M4_USB0 never runs: its CFG can be written, RUN in its STAT stays 0, and accesses to USB0 go by `--unclocked` |
+| `--usb0 in-reset` | USBCMD.RST reads 1 for ever once it was written; the controller stays off the bus. USB0_RST of the RGU clears it until the next write |
+| `--usb0 prime-stuck[@TIME]` | bits written to ENDPTPRIME, from TIME on, stay 1 for every endpoint and nothing gets ready; a flush clears them unless `--usb-refuse-flush` refuses it. The keys of `--usb0` can be joined by commas, also with `until=reset`; the `injections:` line at the end counts those that struck |
 | `--ram-at-power-on zero\|random:SEED` | contents of on-chip SRAM and SDRAM |
 | `--boot-overwrites ADDR+LEN=zero\|random\|0xNN\|hex:BYTES` | a range written at every start, before the image (repeatable) |
-| `--unclocked ignore\|fault\|stall` | an access to a block whose clock is off |
+| `--unclocked ignore\|fault\|stall` | an access to a block whose clock is off (the M0 stands still without CLK_M4_M0APP, whatever this says) |
+| `--bad-access ADDR[+LEN]=hang\|fault[,core=m4\|m0][,from=TIME][,nth=N][,until=reset]` | an access of a core to a peripheral or SPIFI address goes wrong (repeatable; LEN is 4 if not given): `hang`: it never ends, and that core stands still until it is reset; `fault`: a bus error, for a buffered write an imprecise one. Only those of one core, from a time on, or only the N-th that fits (counted over the whole run); `until=reset`: the next reset of the chip ends it. A USB0 that does not answer: `0x40006000+0x1000=hang` |
 | `--lockup stop\|continue` | a core in lockup ends the run, or stays there while the watchdog runs on |
 | `--sdram-size SIZE[K\|M][:fault\|wrap]` | another size, and what lies behind its end |
 | `--emmc-addressing sector\|byte` | the card's addressing against its capacity |
+
+Each access that `--bad-access` strikes has an event, the first 1000 of each option:
+`injected: bad access 0: m0 pc=0x20000152 write addr=0x40006140 nth=1: the core hangs`; the number is the option's place on the
+command line, from 0. The `injections:` line at the end counts the options that struck and names the others.
+
+What a watchdog that the loader started has done long before the image starts:
+`reg=0x40080004:3000,reg=0x40080000:1,reg=0x40080008:0xAA,reg=0x40080008:0x55,reg-delay=20ms` is one
+without its reset that ran out after 1 ms: the image finds TV at 0 and WDTOF set by the run-out
+itself, where `wdtof=set` only sets the flag. With its reset (`reg=0x40080000:3`) it resets the chip
+in `reg-delay` or `delay`, before any image starts, as often as `--chip-restarts` allows; without that
+option the run ends there.
 
 The loader reads the card once and sees `--emmc-read-error` and the scripted faults of a read (`read-crc`, `silent`,
 `answer` and `read-status` at a sector or `any`, `stuck-read`, `fail-reads`, a card without power after `cut-after-writes`). It does
@@ -408,6 +433,64 @@ ADDR+0xD4. An M0 that is held comes out of its reset with a clear NVIC, so there
 
 All `--loader` keys go into one option, joined by commas. The `run-config:` line names every option that was given.
 
+### Comparing two loaders, two builds, two runs
+
+`--start-state` (a build with the `snapshot` feature) logs the hash of the state of the whole board before the first instruction of
+every start: `start-state: start=N at=SECONDS sha256=H`. `--start-state-out DIR` also writes it, as text with one named value a line,
+to `DIR/start-N.state`. The state is what a snapshot file has: time, pending events, busy times, all chips with their
+registers and memories, the written sectors of the card and its inner state with the unreadable sectors, the counters of
+faults and injections, the seeds. It does not have the loader's own options, the script lines that set them, the lines of the log that wait to be printed, what a snapshot
+leaves out (caches that do not change results, and for a DSP the end of its last DDR2 accesses), and the base image, which the
+`emmc-card:` line names. The run itself does not change.
+
+To compare two loader models on the same unit, run up to the same point with the same `--loader`, and give one run a script
+line `loader KEYS` before the reset or power cycle; beside each `start-state:` line, `start-loader: start=N from=option|script keys=KEYS`
+names the loader that made the start (`option`: the run's `--loader`, `-` without one). The states leave out such script lines
+only: every other fault that a script asked for is in them. Nothing changes until then, and the starts that follow use the new keys, all others
+being the defaults. A snapshot from after such a start cannot be resumed, as the command line has another loader.
+
+`helixlt-sim compare A B` compares two files, or two directories with the files of a run, byte by byte, names the first difference of each
+(the value of a state file, the line of a text, the entry of a write log) and ends with status 1 if there is one. One thing may
+differ, as it has to between two builds: the commit of the simulator, that is the `simulator commit:` line of a log, the commit field
+in the header of a write log (bytes 48 to 87), and the hash of that file in the log, if the file itself lies beside both logs
+under the name that the log has and is the same but for that field. Write the files of each run to a directory of its own, with
+relative names.
+
+### Trace of the card
+
+`--emmc-trace FILE` writes every command that reaches the card and every read of it, in order, as the run goes. There is no
+limit. The reads are counted where the data is kept, so a reader without a line of its own cannot be missed.
+
+```text
+emmc-trace 2 kinds=host,loader,sim
+TIME CMDn ARG BLOCKS RESP HASH [area=NAME] [failed=N first=K]
+TIME LOADER LBA BLOCKS ok|failed HASH
+TIME SIM LBA BLOCKS ok - what=PURPOSE [area=NAME]
+end commands=N
+```
+
+- `TIME` is simulated time in ps. `HASH` is FNV-1a 64 of the good data moved, `-` for none; `RESP` is the 48-bit response, `-`
+  for none or R2. More `name=value` fields may follow a line in later versions.
+- `CMDn`: `ARG` is the command's argument (a sector or byte address, by the card's addressing). `BLOCKS` counts the data
+  blocks of the command, also when a CMD13 came between them, and also the failed ones. `failed=N first=K`: N of them
+  failed, the first being block K (from 0). Failed is a block with an error, one that a wrong bus width lost, and the one in
+  flight at a power cut. `area=boot1|boot2|rpmb`: not the user area. EXT_CSD is the block of CMD8.
+- `LOADER`: a read by the loader model (`--loader`). With `failed` some of the sectors may have been read.
+- `SIM`: a read by the simulator itself, which the board does not see and no fault strikes. `setup`: records 0 and 3 before the
+  start, without which the board would start otherwise; `blank-check`: the loader's check for an empty card; `card-hash`:
+  the hash of the whole image; `host-image-line`: the hash of the `host-image:` line; `write-log`: what a block that was
+  not stored as sent left behind; `card-out`: `--emmc-out`, `--emmc-out-delta`; `snapshot`: written sectors saved to a file;
+  `other`: none of these.
+- `end commands=N`: N lines stand between the first line and this one, and nothing is missing. It is not there if the run was
+  killed or ended in an error, started from a snapshot, or if a read had no line; the log then says why, if it could.
+
+The log names the file at the end, `emmc-trace: FILE commands=N sha256=H`, and the card at the start and at the end of the run:
+`emmc-card: start|end user-sha256=H boot1-sha256=H boot2-sha256=H unreadable=LIST ext-csd-sha256=H`. `LIST` is `none`, the unreadable
+sectors joined by commas, or, for more than 16, `COUNT:sha256=H` with the hash of that list. The hash of the user area
+takes up to some seconds each time, unless nothing was written or `--emmc-out-delta` has just made it.
+
+After a power cut (`--emmc-cut-after-writes`) no command reaches the card, so there are no more lines of the host.
+
 ### Faults on demand, and the record of them
 
 Script lines (`--inputs`), at any time:
@@ -418,8 +501,10 @@ Script lines (`--inputs`), at any time:
 2s   emmc busy on                       # stuck busy until `off` or a power cut
 2s   emmc fails-in 8bit,hs              # bus modes that carry no data: 4bit|8bit|hs|none
 2s   core m0 hang                       # m4|m0 hang|hardfault|lockup
+2s   core m0 hang 1200us                # stops for that time, then goes on where it was (cycle counter and SysTick stop too)
 2s   reset watchdog                     # watchdog|core|pin|sysreset
 2s   powercycle 200ms keep-sram         # chip, card and RAM off and on
+2s   loader check=crc,wdtof=clear       # another loader model (keys of --loader) from the next start on
 2s   usb unplug in 3ms                  # also plug, bus-reset, speed full|high; `in T` is optional
 2s   usb disable-endpoint 0x81
 ```
@@ -468,7 +553,10 @@ injections: asked=5 fired=2 partly=1 not-fired=2
 a boot area or the RPMB area, per SWITCH, erase and write-protect command, and per access of either core or the DMA to SPIFI, OTP, EEPROM and the watchdog (`wwdt`).
 The programming of the panel controller shows as `panel-uart` (writes to USART0 and reads of its received data),
 `panel-reset` and `panel-isp-line` (writes to PF_1 and PE_15, with the level that the host drives afterwards) and `panel-isp-entry`: the
-panel left its reset while the host held the other line low, so its ROM bootloader starts (spec 06 §2.4). `--dump-state FILE`
+panel left its reset while the host held the other line low, so its ROM bootloader starts (spec 06 §2.4).
+`--log-range ADDR[+LEN]` (repeatable; peripherals and SPIFI) adds every access of a core to that range, with the value read or
+written: for example (made up) `5000000 range m4 pc=0x10000200 addr=0x40084004 bytes=4 write value=0x1`, or `value=none (bus fault)`. The DMA's accesses and
+the loader's writes are not among them. `--dump-state FILE`
 writes the machine state at every start, or where `--dump-state-at start|ADDR` (repeatable) says: the cores, the
 registers of the chip, the card and hashes of the memories, one per line, so that two starts can be compared with
 `diff`. Counters of cycles and time differ of course.
@@ -481,6 +569,7 @@ against that, name the sectors (repeatable):
 ```sh
 helixlt-sim run --emmc card.img --emmc-read-error 0x1234:heal ...          # one sector
 helixlt-sim run --emmc card.img --emmc-read-error 0x1234+8:stuck:crc ...   # eight sectors
+helixlt-sim run --emmc card.img --emmc-read-error @sectors.txt ...         # one of these a line, # starts a comment
 ```
 
 `LBA[+COUNT]:heal|stuck[:timeout|timeout-tran|crc]`; LBA is a 512-byte sector of the user area.
@@ -500,7 +589,10 @@ helixlt-sim run --emmc card.img --emmc-read-error 0x1234+8:stuck:crc ...   # eig
   of CMD12 or CMD13. The read command's own R1 shows no error: the card finds out later.
 
 The `run-config:` line ends with ` emmc-read-error=0x1234+1:heal:timeout,...` when the option is
-used, and only then, so that a log of such a run cannot pass for a plain one. The end of the run
+used, and only then, so that a log of such a run cannot pass for a plain one. For more than 16 ranges it has `COUNT:sha256=H`,
+the hash of that list as it would stand there, and the whole list counts as one injection: `injection: did not fire: unreadable
+sectors, N ranges` then says that the run read none of them. That is a check that sectors are never read. The simulator's own reads
+do not fail on them; `--emmc-trace` has those. The end of the run
 prints what happened:
 
     emmc-read-errors: sectors=S failed-reads=N unreadable-at-end=U
@@ -589,6 +681,10 @@ its milestones and failure loops); the simulator only offers generic observation
 | `usb-attached`, `usb-configured` | the device attached to the run's USB host / completed SET_CONFIGURATION |
 | `usb-data-in` | the device sent data on a non-control endpoint (a non-empty DATA packet answering an IN token for an endpoint other than 0, USB 2.0 §8.5.2): something on the device answered a client. The run's own enumeration uses endpoint 0 only |
 | `no usb-attached by TIME`, `no usb-configured by TIME`, `no usb-data-in by TIME`, `no milestone NAME by TIME` | the event did not happen by TIME |
+| a `pc` or `usb-...` condition, then `since NAME` | only what comes after the milestone NAME's address was executed in the present start of the chip |
+| a `pc` or `usb-...` condition, then `before NAME` | only what comes as long as it was not |
+| `no usb-attached since NAME within TIME`, also `usb-configured`, `usb-data-in` | TIME has passed since NAME was executed in the present start, and no such event came after NAME |
+| `no milestone OTHER since NAME within TIME` | the same for a milestone: OTHER did not happen after NAME in the present start, also if it was reached before |
 
 Rules, one per line (`#` comments, reasons in double quotes):
 
@@ -598,10 +694,11 @@ bricked "REASON" COND               # final; the run stops
 undecided "REASON" COND             # final; the run stops
 needs-dsp "REASON" COND             # only with --no-dsp: final undecided (left the part of the
                                     # firmware a run without DSPs is exact for)
-recovered when A[,B] [unless C[,D]] [stop]
+recovered when A[,B] [unless C[,D]] [this-start] [stop]
                                     # all of A, B and none of C, D reached: recovered (final with
                                     # `stop`, else provisional: a later final decision or reaching
-                                    # C/D replaces it)
+                                    # C/D replaces it); with `this-start` all of it in the present
+                                    # start of the chip
 budget TIME [bricked|undecided "REASON"]
                                     # default: undecided "simulated-time budget exhausted"
 ```
@@ -618,6 +715,62 @@ bricked "no USB" no usb-attached by 30s
 budget 600s
 ```
 
+**Two programs at the same addresses.** An address says nothing about which program runs there: a
+boot program and the program it starts, or two versions of a firmware, often lie in the same
+RAM, and both may use USB. `since NAME` and `before NAME` tell them apart by an address that
+only one of them passes:
+
+```text
+milestone other-program pc 0x10000200                  # executed by the other one only
+milestone service pc 0x10002a40 before other-program   # the same address, our program
+milestone other-usb usb-configured since other-program
+bricked "other's retry loop" pc 0x10002a40 count>3 since other-program
+bricked "other is silent" no usb-attached since other-program within 90s
+```
+
+The words come last: `pc ADDR [m0] [count>N | for>TIME] [since NAME | before NAME]`,
+`usb-attached [since NAME | before NAME]`. The other conditions do not take them. `within TIME`
+counts from the first execution of NAME in the present start: as long as NAME was not executed
+in it, the condition does not hold, and a new start cancels a time that runs. `by TIME` is the
+simulated time since the start of the run, over all starts and whichever program runs. For a
+milestone of one program (`no milestone boot-done by 60s`, where the unit may first run another
+one) write `no milestone boot-done since other-program within 60s`: OTHER in this form is a
+milestone of any condition, and that condition has to hold again after NAME in the present start.
+
+NAME is a milestone whose condition is `pc ADDR` or `pc ADDR m0` and nothing more, anywhere in the
+file (with several such rules of one NAME, any of them). Everything in such a condition begins
+again at every start of the chip (power-on, watchdog or other reset, also a reset of the M4
+alone): whether NAME was executed, the number for `count>` and the first time for `for>`, of
+which only the executions that qualify are part. So `count>3 since NAME` means more than three
+times in one start; to count over all starts leave the words out. The milestones reached stay
+reached, in the verdict line and for `recovered`, `no milestone ... by` and `unless`.
+
+So `recovered when service,attached unless other-program` can never hold once the other program ran
+in any start, also if the unit then came back to our service. `this-start` asks for what the
+present start did:
+
+```text
+recovered when service,attached unless other-program this-start
+```
+
+`service` and `attached` have to happen in the present start, again if they were reached earlier,
+and `other-program` counts only if it happened in it. Every new start withdraws the recovery until
+it is shown again, so what counts at the end of the run is its last start. Without the word the
+rule looks at the whole run.
+
+The order is that of time, not of when the simulator looks, so NAME and what follows it may come
+within one step. An execution has the clock cycle in which its instruction starts; the execution
+that is NAME itself counts for neither side. NAME may run on one core and the condition be for
+the other: both run from one clock and the same order holds between them; where both start an
+instruction in the same cycle, the M4's comes first. The simulator runs the two cores in turns
+of a fixed time grid, so do not build a verdict on an order that hangs on a few cycles
+between them. A USB event has the time at which the run's host sees it, and counts for neither
+side if NAME is executed at the same time. The event itself has to qualify: a connection
+that was there when NAME was executed is not `usb-attached since NAME`. The host looks for the
+pull-up every 125 µs, so an attach may count up to that much after it was switched on.
+
+A run from `--load-snapshot` refuses the words, `this-start` too, as it does not know what ran before.
+
 The run ends with exactly one line on standard error, the last one of the run,
 
     verdict: recovered|bricked|undecided reason="..." at=SECONDS milestones=A,B   (or milestones=-)
@@ -629,7 +782,9 @@ reason the run ended. Reached milestones are also printed as they happen (`T s m
 
 `--verdict-hold` keeps a `recovered ... stop` recovery provisional: the run goes on until it
 is stopped (SIGTERM ends it normally, with its outputs and the verdict line) or a later final
-decision (the budget included) replaces it. A program that boots an image and then runs a
+decision (the budget included) replaces it, or one of its `unless` milestones is reached, which
+withdraws it. With several `recovered` rules the one that holds for the longest time is reported, and
+each is withdrawn by its own `unless` only. A program that boots an image and then runs a
 client session on the unit uses it, so the run is still there for the session and the verdict
 still covers everything up to the end of it; it stops the run itself once the session is done.
 

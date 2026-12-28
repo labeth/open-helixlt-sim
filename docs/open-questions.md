@@ -2,24 +2,6 @@
 
 One section per crate; each item: question, source page, the choice the code makes.
 
-## The DSP model lacks 23 corrections
-
-The crates `adsp2146x` and `sharc` of this commit, the first of this repository, lack 23 corrections. The next commit has them.
-By what they correct:
-
-- SPORT: a port disabled within a frame has sent the bits already shifted; a disabled channel keeps nothing of its last transfer.
-- IDP, S/PDIF, ASRC and PCG: frames cut by an unrelated routing write, short right-justified frames, data of a finished DMA
-  channel, the mute-out interrupt, clock generators that clock each other.
-- SPI, UART and TWI: words written during a transfer, packed words, the start of a DMA chain, a word interrupted by a
-  multimaster error, requests that are unmasked while they wait, the end of a transfer.
-- DMA of the external port and from memory to memory: when it has ended.
-- Core: code in external memory that writes itself, compiled loops (kind of loop, wrapped addresses), a `TCOUNT` written while
-  the timer runs, the fetch of an undefined opcode, `EMUIDLE`.
-
-A program that uses these can behave otherwise here than with the corrections. With and without them, the 256 tests of the
-engine of `open-helixlt-firmware` have the same results, and ten of its scenes with both DSPs give the same recordings, byte
-for byte, in the default timing mode. Nothing was compared with `--exact`.
-
 ## adsp2146x
 
 Page numbers are HWR (ADSP-214xx Hardware Reference rev 1.1) unless noted. Each entry: the
@@ -564,14 +546,30 @@ UM10503 Rev. 1.7 unless noted. Each entry: question, page/table, choice in the c
 18. **GPDMA master 0**: §20.3 "master 0 can access memories and the SGPIO only". Model: a
     master-0 access to 0x4000_0000-0x400F_FFFF or SPI (0x4010_0000) is a bus error (error
     interrupt, channel disabled).
-19. **SD/MMC DRTO**: on a card read time-out the model sets DRTO and DTO. **Update clock**:
+19. **SD/MMC DRTO**: on a card read time-out the model sets DRTO and DTO. UM10503 §21.7.4.5 has DTO "when data
+    transfer is over or terminated"; that a read time-out terminates it is our reading. The time counts from the end of
+    the command's response (Table 359 does not say from where). **SBE, HTO**: never set. Table 371 does not tell a
+    start bit that is missing (SBE) from data that does not come in time (DRTO); the model sets DRTO alone. HTO would
+    be due when software leaves the FIFO full or empty for TMOUT[31:8] clocks in a transfer. **CES** (IDSTS): set for
+    DRTO, DCRC and for a missing or malformed response to a command with data; not for RCRC, and not for
+    commands without data, though Table 383 has the OR of all error bits. **Update clock**:
     no CDONE (Table 365 says so). **NCR**: fixed 2 clocks. **Write CRC status**: 8 clocks.
 20. **SD/MMC RST_N**: toggling RST_N is logged; the card model is not reset through it (the
-    sim-core SdCard trait has no reset input).
+    sim-core SdCard trait has no reset input). **PWREN**: with POWER_ENABLE = 0 the card answers
+    no command (a Misuse note says why). It is not known that SD_POW switches the card's supply on
+    this board; the model takes the strict side, and the card keeps its state meanwhile.
+    **Width**: with another width in CTYPE than in the card's BUS_WIDTH every data block has a CRC
+    error (a real controller may show a start bit error or a time-out instead) and nothing is
+    stored; the bus test (CMD19, CMD14) goes with any. Not checked: the limits of the card clock
+    (400 kHz in the identification, 26 or 52 MHz by HS_TIMING), the pin functions of the SD pins
+    and the delays of SDDELAY.
 21. **Access to a block whose register branch clock is off**: real hardware behaviour not
     documented (bus stall or fault). Model: read 0 / write ignored, Misuse note; `--unclocked
     fault` gives a bus error, `--unclocked stall` a core that hangs until a reset. The watchdog
-    runs from the IRC and goes on in both.
+    runs from the IRC and goes on in both. The M0 is no such access: without CLK_M4_M0APP it
+    executes nothing, in every mode, and goes on where it was when the clock runs again. The
+    register interface of the RGU does not hang on that clock, so a release of M0APP_RST without
+    it is taken (not documented) and noted.
 22. **Unmapped peripheral addresses**: Model: read 0, write ignored, Misuse note (not a bus
     fault).
 23. **WWDT after time-out without WDRESET**: the counter stops at 0 until the next feed (UM does
@@ -661,7 +659,9 @@ UM10503 Rev. 1.7 unless noted. Each entry: question, page/table, choice in the c
     other reading. §37.7.1 wants a feed before "any changes" of MOD take effect, the table names none
     for the flag. Model: writing 0 clears WDTOF at the next feed; `wdtof-write0=clear`: without one.
     `wdtof-write0=ignore`, a flag that software cannot clear, is against the table and
-    there to try firmware that must not rely on it.
+    there to try firmware that must not rely on it. The manual does not say either what comes of a 0
+    written before the counter runs out and not yet fed when it does. Model: the time-out sets the flag
+    and drops the clear, so a later feed leaves WDTOF set until software writes 0 again.
 40. **RGU status after a reset of the chip**: Table 166 (p. 206) resets the RGU itself with the pin,
     the watchdog and CORE_RST, so RESET_STATUS0-3 would hold their reset values and not the cause
     that §14.3 (p. 205) says they monitor. Model: reset values; `--reset-rules rgu=cause` keeps the
@@ -773,6 +773,14 @@ UM10503 Rev. 1.7 unless noted. Each entry: question, page/table, choice in the c
     (`--ram-at-power-on`). SDRAM likewise.
 20. **SDRAM size**: 64 MiB assumed. `--sdram-size` takes another; whether an access behind the end
     faults or wraps round depends on how the EMC is set up, so that is part of the option.
+21. **An access that never ends** (`--bad-access ...=hang`): an assumed fault, for tests of the firmware; UM10503
+    says of no block how an access to it can fail to end. Model: the core stands at the access, a buffered write too,
+    takes no interrupt and no fault, and only its own reset frees it (M0APP_RST for the M0). The next access
+    hangs it again, and so after a reset of the block in the RGU and after one of the chip, unless `until=reset`. The bus
+    is not blocked for the other core or the DMA, and the block itself goes on with what it was told before: a real
+    one may do neither. An instruction with several bus accesses (LDM, LDRD, an unaligned or a bit-band access) counts each.
+22. **A broken USB0** (`--usb0`): `no-clock`, `in-reset` and `prime-stuck` are assumed in the same way.
+    `in-reset` takes no further write to USBCMD; `prime-stuck` leaves alone what was primed before it began.
 ## sharc
 
 PGR = SHARC Processor Programming Reference rev 2.4, HWR = ADSP-214xx Hardware Reference rev 1.1.
@@ -1015,7 +1023,9 @@ ARM ARM = Armv7-M ARM DDI 0403E.e; each entry: the question, then the model's ch
 10. **Stacked return address with bit 0 set** (B1.5.8 PopStack UNPREDICTABLE): bit 0 ignored
     as observed on M3/M4 (RTOS task start); reported as info.
 11. **Buffered store faults**: store bus errors are imprecise unless ACTLR.DISDEFWBUF, the
-    target is Strongly-ordered (MPU TEX/C/B = 0) or the access is stacking.
+    target is Strongly-ordered (MPU TEX/C/B = 0) or the access is stacking. CCR.BFHFNMIGN at priority -1 or -2
+    ignores precise ones only (B1.5.15): BFSR and BFAR record them, and the instruction goes on; the value read
+    is UNKNOWN on a unit and 0 here. The imprecise one of a buffered store becomes pending there too.
 12. **SysTick external reference** (B3.3.3): SoC-specific. Model: one tick every
     `Config::systick_ext_div` core cycles; 0 = no reference (counter stops with CLKSOURCE=0).
 13. **ACTLR.DISFPCA / DISOOFP** (Cortex-M4 TRM 4.3.1): stored, no effect.
@@ -1077,8 +1087,21 @@ only what reliable write guarantees):
    it reports ECC_FAILED or only the general ERROR bit, whether it sends the uncorrected data
    with a good CRC (then no error is visible at all), how long it retries first (the model:
    not at all), whether a write heals the sector, and whether a whole page (4-16 KiB) fails
-   together; use `+COUNT` for that. The host's data time-out is reported at once, not after
-   TMOUT.
+   together; use `+COUNT` for that. The host's data time-out comes after TMOUT[31:8] card clocks.
+   What "the card does not answer" assumes about the card, for a single-block read (CMD17):
+   - It answers the command itself with a good R1 (state tran, no error), and only the data block is missing.
+     A card that is silent altogether gives RTO instead.
+   - It never sends the start bit, however long the host waits. The standard gives the card ten times its
+     typical access time to finish or give up (JESD84-A43 §7.7.2); a card may also recover the data late.
+   - It stays in the data state, answers every CMD13 there (R1 with CURRENT_STATE = 5, READY_FOR_DATA = 1), and
+     leaves it only with CMD12, CMD0, a reset or a power cycle. JESD84-A43 says "remain in the Data State" for an
+     error during a multiple block read only. For errors found during execution it says in general that "the
+     execution is terminated" (§7.12), and for CMD17 that the card returns to the transfer state after the
+     transfer. Neither settles a single block that never comes. **Firmware that polls CMD13 for the transfer state
+     without a limit and without CMD12 hangs or goes on by this assumption alone** (seen with the maker's
+     firmware in the simulator). A measurement needs a card
+     with a sector that it cannot read.
+   - DEVICE_ECC_FAILED is in the first R1 after the time-out, and only there.
 
 ## helixlt-sim (verdict, `verdict.rs`)
 

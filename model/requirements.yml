@@ -1230,6 +1230,25 @@ requirements:
     at the end: faults that strike, strike too seldom, never strike or are not reached, and a run without faults that prints nothing.'
   notes: 'AI approved: claude-opus-5-6 2026-12-25, for the first text on the faults of one sector. The text of 2026-12-27 is
     not yet approved.'
+- id: REQ-SIM-119
+  title: Which program a watched address belongs to
+  text: When a verdict rule limits a watched address or a USB event to what comes since or before a milestone, the simulator shall
+    count only executions and events after, or before, the execution of the milestone's address in the present start of the
+    host chip, ordered by their simulated time, and shall begin again at every start; the same holds for a rule on a milestone that
+    does not happen within a time since another one. When a recovery rule is limited to the present start, the simulator shall
+    judge it by the milestones that happen in that start alone.
+  status: implemented
+  realizes:
+  - CAP-SIM-CONFIDENCE
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-BOARD
+  verificationMethods: [test]
+  verificationCriteria: 'Tests of both words, across a reset of a running board, with the milestone and the address in one step and at one
+    time, with the number and the time of a condition, with either core, with USB events and a time without one, with a milestone that does not happen again since another one, with a recovery that another program of an earlier start does not prevent, for each kind of rule; an unknown milestone, one with
+    another condition than a plain address, and one with such a limit of its own are refused, also a run from a snapshot.'
+  notes: 'Two programs that lie at the same addresses must not be taken for each other. The text is of 2026-12-27 and not yet approved.'
 - id: REQ-SIM-090
   title: Assembler and disassembler
   text: The simulator shall provide a SHARC disassembler and an assembler that accept the syntax of the Programming

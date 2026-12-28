@@ -88,8 +88,14 @@ impl Drop for Dir {
 
 /// `run --host FW --no-dsp ARGS`: whether it succeeded, and its report.
 fn run(fw: &Path, args: &str) -> (bool, String) {
+    run_with_card(fw, 0x40_0000, args)
+}
+
+/// [`run`] with a card of so many sectors.
+fn run_with_card(fw: &Path, sectors: u32, args: &str) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_helixlt-sim"))
-        .args(["run", "--no-dsp", "--emmc-sectors", "0x400000", "--host"])
+        .args(["run", "--no-dsp", "--emmc-sectors", &sectors.to_string()])
+        .arg("--host")
         .arg(fw)
         .args(args.split_whitespace())
         .output()
@@ -108,6 +114,37 @@ fn lines<'a>(report: &'a str, head: &str) -> Vec<&'a str> {
 fn events(report: &str) -> Vec<&str> {
     let all = lines(report, "event: ").into_iter();
     all.filter_map(|l| Some(l.split_once(" s ")?.1)).collect()
+}
+
+// TRLC-LINKS: REQ-SIM-023, REQ-SIM-060
+/// `--usbip-end`: the run ends by the close of the recorded session, or by `--time` if that is
+/// earlier; it is refused where there is no session.
+#[test]
+fn run_ends_after_the_session() {
+    let d = Dir::new("usbip-end");
+    let fw = d.file("spin.elf", elf(&[]));
+    let mut log = b"open-helixlt-sim usbip input log 1\n".to_vec();
+    for (ms, kind) in [(4u64, 1u8), (6, 3)] {
+        log.extend((ms * 1_000_000_000).to_le_bytes());
+        log.push(kind);
+        log.extend(1u64.to_le_bytes());
+        log.extend(0u32.to_le_bytes());
+    }
+    let log = d.file("session.ulog", &log);
+    let end = |args: &str| {
+        let replay = format!("--usbip-replay {} --usbip-end 3ms {args}", log.display());
+        let (ok, report) = run(&fw, &replay);
+        assert!(ok, "{report}");
+        assert!(report.contains(" usbip-end=0.003s"), "{report}");
+        let line = report.lines().find(|l| l.starts_with("stopped at "));
+        line.expect("a last line").to_string()
+    };
+    assert_eq!(end("--forever"), "stopped at 0.009000 s simulated");
+    assert_eq!(end("--time 20ms"), "stopped at 0.009000 s simulated");
+    assert_eq!(end("--time 8ms"), "stopped at 0.008000 s simulated");
+    assert_eq!(end("--time 5ms"), "stopped at 0.005000 s simulated");
+    let (ok, report) = run(&fw, "--time 5ms --usbip-end 3ms");
+    assert!(!ok && report.contains("--usbip-end needs"), "{report}");
 }
 
 // TRLC-LINKS: REQ-SIM-023, REQ-SIM-042, REQ-SIM-062
@@ -195,6 +232,81 @@ fn faults_that_did_not_fire_are_named() {
     );
     let (ok, out) = run(&fw, "--time 5ms");
     assert!(ok && !out.contains("injection"), "{out}");
+}
+
+// TRLC-LINKS: REQ-SIM-020, REQ-SIM-021, REQ-SIM-117
+/// The state at a start is the same in two runs, whatever the first one hashed first.
+#[cfg(feature = "snapshot")]
+#[test]
+fn equal_runs_have_equal_states() {
+    let d = Dir::new("state");
+    let fw = d.file("fw.elf", elf(&[]));
+    let state = |name: &str| {
+        let dir = d.0.join(name);
+        let args = format!(
+            "--time 1ms --start-state --start-state-out {}",
+            dir.display()
+        );
+        let (ok, out) = run(&fw, &args);
+        assert!(ok, "{out}");
+        let l: Vec<_> = lines(&out, "start-state: ")
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert!(l.len() == 1 && l[0].starts_with("start=1 at="), "{out}");
+        (l, std::fs::read(dir.join("start-1.state")).unwrap())
+    };
+    assert!(state("a") == state("b"));
+    let same = |b: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_helixlt-sim"));
+        let c = c.arg("compare").arg(d.0.join("a")).arg(d.0.join(b));
+        c.output().unwrap().status.success()
+    };
+    assert!(same("b"));
+    d.file("b/start-1.state", "other");
+    assert!(!same("b"));
+}
+
+// TRLC-LINKS: REQ-SIM-042
+/// The trace of the card has what the simulator reads of it before the start and at the end; a
+/// trace that cannot be written fails the run.
+#[test]
+fn the_trace_of_the_card_has_the_simulators_own_reads() {
+    let d = Dir::new("trace");
+    let fw = d.file("fw.elf", elf(&[]));
+    let (p, img) = (d.0.join("t"), d.file("card.img", vec![0; 1 << 20]));
+    let lba = board::storage::partition(3).unwrap().0;
+    let args = format!(
+        "--time 1ms --emmc {} --emmc-out-delta {} --emmc-trace {}",
+        img.display(),
+        d.0.join("out").display(),
+        p.display()
+    );
+    let (ok, out) = run_with_card(&fw, lba + 0x100, &args);
+    assert!(ok, "{out}");
+    let text = std::fs::read_to_string(&p).unwrap();
+    let l: Vec<_> = text.lines().collect();
+    assert_eq!(l[0], "emmc-trace 2 kinds=host,loader,sim");
+    assert_eq!(l[1], "0 SIM 0x0 2048 ok - what=card-hash");
+    // the header of record 3, for the flash of the panel
+    assert_eq!(l[2], format!("0 SIM {lba:#x} 1 ok - what=setup"));
+    let n = l.len();
+    let end = format!("end commands={}", n - 2);
+    assert!(l[n - 2].ends_with(" ok - what=card-out"), "{l:?}");
+    assert_eq!(l[n - 1], end);
+    // the card did not change, and the log has the hash of the trace
+    let cards = lines(&out, "emmc-card: ");
+    let (s, e) = (
+        cards[0].strip_prefix("start "),
+        cards[1].strip_prefix("end "),
+    );
+    assert!(s.is_some() && s == e && cards.len() == 2, "{cards:?}");
+    assert!(s.unwrap().contains(" unreadable=none ext-csd-sha256="));
+    let named = format!("{} commands={} sha256=", p.display(), n - 2);
+    let trace = lines(&out, "emmc-trace: ");
+    assert!(trace.len() == 1 && trace[0].starts_with(&named), "{out}");
+    let (ok, _) = run_with_card(&fw, lba + 0x100, "--time 1ms --emmc-trace /dev/full");
+    assert!(!ok);
 }
 
 // TRLC-LINKS: REQ-SIM-041, REQ-SIM-110

@@ -932,7 +932,7 @@ impl Cpu {
     fn mpu_ctrl_write(&mut self, full: u32) {
         self.st.mpu.ctrl = full & 7;
         self.update_slow_mem();
-        self.fetch_ok = (1, 0, false);
+        self.forget_mpu_windows();
     }
 
     // TRLC-LINKS: REQ-SIM-005, REQ-SIM-008
@@ -957,14 +957,14 @@ impl Cpu {
         }
         let r = self.st.mpu.rnr as usize & 15;
         self.st.mpu.rbar[r] = full & !0x1F;
-        self.fetch_ok = (1, 0, false);
+        self.forget_mpu_windows();
     }
 
     // TRLC-LINKS: REQ-SIM-005, REQ-SIM-008
     fn mpu_rasr_write(&mut self, full: u32) {
         let r = self.st.mpu.rnr as usize & 15;
         self.st.mpu.rasr[r] = full & 0x173F_FF3F;
-        self.fetch_ok = (1, 0, false);
+        self.forget_mpu_windows();
     }
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-043
@@ -1015,6 +1015,37 @@ impl Cpu {
     // ------------------------------------------------------------------ MPU (PMSAv7, B3.5)
 
     // TRLC-LINKS: REQ-SIM-005, REQ-SIM-008
+    /// The MPU's registers may have changed: no window is known any more.
+    pub(crate) fn forget_mpu_windows(&mut self) {
+        self.fetch_ok = (1, 0, false);
+        self.data_ok = [(1, 0, false); 2];
+    }
+
+    // TRLC-LINKS: REQ-SIM-005, REQ-SIM-008
+    /// The aligned block around `addr`, of 1 MiB at most, in which every enabled region applies
+    /// to all addresses or to none, and so has the same permissions throughout. Regions are
+    /// aligned to their size, and so are their eight subregions.
+    fn mpu_window(&self, addr: u32) -> (u32, u32) {
+        // sizes less one
+        let mut last = (1u32 << 20) - 1;
+        for r in 0..self.cfg.mpu_regions as usize {
+            let (rasr, rbar) = (self.st.mpu.rasr[r], self.st.mpu.rbar[r]);
+            let size_f = (rasr >> 1) & 0x1F;
+            if rasr & 1 == 0 || size_f < 4 {
+                continue;
+            }
+            let size = u32::MAX >> (31 - size_f);
+            let inside = (addr ^ rbar) & !size == 0;
+            last = last.min(if inside && size >= 255 {
+                size >> 3
+            } else {
+                size
+            });
+        }
+        (addr & !last, addr | last)
+    }
+
+    // TRLC-LINKS: REQ-SIM-005, REQ-SIM-008
     /// MPU permission check. Ok(Some(lo, hi)) when an enabled region (or the default map)
     /// grants access and the window [lo, hi] has the same permissions; Err on a violation.
     pub(crate) fn mpu_lookup(
@@ -1037,10 +1068,7 @@ impl Cpu {
         if !ap_allows((rasr >> 24) & 7, (write, privileged)) || xn {
             return Err(());
         }
-        // Regions and subregions are at least 32 bytes, so the aligned 32-byte block holding
-        // `addr` has uniform permissions (a higher region may overlap elsewhere).
-        let blk = addr & !31;
-        Ok(Some((blk, blk | 31)))
+        Ok(Some(self.mpu_window(addr)))
     }
 
     // TRLC-LINKS: REQ-SIM-005, REQ-SIM-008
@@ -1052,7 +1080,8 @@ impl Cpu {
         (fetch, privileged): (bool, bool),
     ) -> Result<Option<(u32, u32)>, ()> {
         if privileged && self.st.mpu.ctrl & 4 != 0 {
-            return default_map(addr, fetch);
+            // the default map is the same within any 1 MiB below the PPB
+            return default_map(addr, fetch).map(|_| Some(self.mpu_window(addr)));
         }
         Err(())
     }
@@ -1090,5 +1119,56 @@ impl Cpu {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Config;
+
+    // TRLC-LINKS: REQ-SIM-005
+    /// Whatever the regions, every address of a window that was granted is granted itself, for
+    /// reads, writes and fetches, with and without privilege.
+    #[test]
+    fn an_mpu_window_has_the_same_permissions_throughout() {
+        let mut x = 1u64;
+        let mut rnd = |n: u32| {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            u32::try_from(x >> 33).unwrap() % n
+        };
+        let mut wide = 0;
+        for _ in 0..400 {
+            let mut c = Cpu::new(Config::cortex_m4f(53, 3));
+            c.st.mpu.ctrl = 1 | rnd(2) << 2;
+            for r in 0..4 {
+                let size_f = 4 + rnd(16);
+                let sub = rnd(256) & rnd(256);
+                c.st.mpu.rbar[r] = 0x1000_0000 + rnd(1 << 11) * 0x400;
+                c.st.mpu.rasr[r] = rnd(7) << 24
+                    | (rnd(4) / 3) << 28
+                    | sub << 8
+                    | size_f << 1
+                    | u32::from(rnd(4) > 0);
+            }
+            for _ in 0..60 {
+                let addr = 0x1000_0000 + rnd(1 << 21);
+                let how = ((rnd(2) == 1, false), rnd(2) == 1);
+                let how = if rnd(3) == 0 {
+                    ((false, true), how.1)
+                } else {
+                    how
+                };
+                let Ok(Some((lo, hi))) = c.mpu_lookup(addr, how.0, how.1) else {
+                    continue;
+                };
+                assert!(lo <= addr && addr <= hi && hi - lo >= 31);
+                wide += u32::from(hi - lo > 31);
+                for a in [lo, hi, lo + rnd(hi - lo + 1)] {
+                    assert!(c.mpu_lookup(a, how.0, how.1).is_ok(), "{addr:#x} {a:#x}");
+                }
+            }
+        }
+        assert!(wide > 1000);
     }
 }

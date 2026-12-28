@@ -468,28 +468,6 @@ fn piece_lines(file: &str, pieces: &[board::audio::Piece]) -> Vec<String> {
     pieces.iter().map(line).collect()
 }
 
-// TRLC-LINKS: REQ-SIM-042
-/// The `--emmc-trace` file: time, command, argument, data blocks, then the response (card
-/// status for R1/R1b, `-` for none or R2) and a hash of the data moved (`-` for none).
-fn write_emmc_trace(t: &[board::host::EmmcTraceEntry], p: &Path) -> Result<(), String> {
-    let mut out = String::new();
-    for e in t {
-        let resp = e.resp.map_or("-".to_string(), |v| format!("{v:#010x}"));
-        let hash = if e.blocks > 0 {
-            format!("{:016x}", e.data_hash)
-        } else {
-            "-".to_string()
-        };
-        out.push_str(&format!(
-            "{} CMD{} {:#010x} {} {resp} {hash}\n",
-            e.at, e.cmd, e.arg, e.blocks
-        ));
-    }
-    std::fs::write(p, out).map_err(|e| format!("{}: {e}", p.display()))?;
-    eprintln!("emmc: {} commands traced to {}", t.len(), p.display());
-    Ok(())
-}
-
 // TRLC-LINKS: REQ-SIM-080
 /// One DSP's state for `-v`.
 fn verbose_dsp(name: &str, d: &mut board::dsp::DspChip) {
@@ -778,6 +756,7 @@ impl Session<'_> {
             .map(|st| crate::emmc_delta::save_store(st, (base, base_sha), p));
         match saved {
             Some(Ok(h)) => {
+                self.emmc_sha = self.user_area().map(|s| (s.dirty_blocks(), h));
                 eprintln!("{}: eMMC user area written as a delta", p.display());
                 eprintln!(
                     "emmc-out: {} sha256={}",
@@ -791,10 +770,12 @@ impl Session<'_> {
     }
 
     // TRLC-LINKS: REQ-SIM-030
-    /// The user area of the eMMC, if the board has one.
+    /// The user area of the eMMC, if the board has one, to be written out.
     fn user_area(&mut self) -> Option<&mut devices::store::CowStore> {
         let host = self.hb.board.get_mut::<Host>(self.hb.ids.host)?;
-        host.emmc.as_mut()?.store(devices::emmc::Partition::User)
+        let store = host.emmc.as_mut()?.store(devices::emmc::Partition::User)?;
+        store.set_reader(devices::store::Reader::Sim("card-out"));
+        Some(store)
     }
 
     // TRLC-LINKS: REQ-SIM-050
@@ -888,7 +869,11 @@ impl Session<'_> {
 
     // TRLC-LINKS: REQ-SIM-020, REQ-SIM-042, REQ-SIM-045
     /// End-of-run snapshots, `--lcd-png` and `--trace-signals`.
-    fn write_end_images(&self) -> Result<(), String> {
+    fn write_end_images(&mut self) -> Result<(), String> {
+        #[cfg(feature = "snapshot")]
+        if self.probes.snap_saves.iter().any(|s| s.0.is_none()) {
+            crate::emmc_trace::snapshot(&mut self.hb);
+        }
         #[cfg(feature = "snapshot")]
         for (_, p) in self.probes.snap_saves.iter().filter(|s| s.0.is_none()) {
             crate::save_snapshot_file(&self.hb, p)?;
@@ -929,8 +914,8 @@ impl Session<'_> {
     }
 
     // TRLC-LINKS: REQ-SIM-042, REQ-SIM-080
-    /// eMMC writes, boot ROM and identity-device use, and the `--emmc-trace` file.
-    fn host_report(&self) -> Result<(), String> {
+    /// eMMC writes, boot ROM and identity-device use, and the end of the `--emmc-trace` file.
+    fn host_report(&mut self) -> Result<(), String> {
         let hb = &self.hb;
         let Some(h) = hb.board.get::<Host>(hb.ids.host) else {
             return Ok(());
@@ -950,8 +935,11 @@ impl Session<'_> {
                 eprintln!("{l}");
             }
         }
-        if let (Some(p), Some(t)) = (&self.a.emmc_trace, &h.emmc_faults.trace) {
-            write_emmc_trace(t, p)?;
+        if let Some(p) = &self.a.emmc_trace {
+            let dirty = self.user_area().map(|s| s.dirty_blocks());
+            let known = self.emmc_sha.filter(|s| Some(s.0) == dirty).map(|s| s.1);
+            crate::emmc_trace::card_line("end", known, &mut self.hb);
+            crate::emmc_trace::finish(p, &mut self.hb)?;
         }
         Ok(())
     }

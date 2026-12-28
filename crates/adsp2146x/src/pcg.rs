@@ -99,6 +99,13 @@ impl Adsp2146x {
     fn pcg_ext_input(&mut self, k: usize) -> Option<(u128, u128)> {
         let s = self.sru_trace(dest::PCG_EXT + k as u16);
         if (sig::PCG_CLK..sig::PCG_CLK + 4).contains(&s) && (s - sig::PCG_CLK) as usize != k {
+            if self.pcg_feeds_itself(k) {
+                self.unimpl(format!(
+                    "PCG {} clocked by its own output through another PCG: no clock",
+                    (b'A' + k as u8) as char
+                ));
+                return None;
+            }
             return self.pcg_clk_period((s - sig::PCG_CLK) as usize);
         }
         if (sig::DAI_PB1..sig::DAI_PB1 + 20).contains(&s) {
@@ -108,6 +115,25 @@ impl Adsp2146x {
             return self.sport_bit_period((s - sig::SP_CLK) as usize);
         }
         None
+    }
+
+    // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
+    /// The chain of external inputs from PCG `k` on leads into a ring of PCGs, in which no
+    /// clock runs (a PCG's output cannot be fed to its own input, HWR 15-7).
+    fn pcg_feeds_itself(&self, k: usize) -> bool {
+        let mut j = k;
+        for _ in 0..4 {
+            let s = self.sru_trace(dest::PCG_EXT + j as u16);
+            if !(sig::PCG_CLK..sig::PCG_CLK + 4).contains(&s) {
+                return false;
+            }
+            j = (s - sig::PCG_CLK) as usize;
+            let external = self.r.v(self.pcg.ctl[j][1]) & CLKSOURCE != 0;
+            if !external || self.pcg_sync_bits(j) & 4 != 0 {
+                return false;
+            }
+        }
+        true
     }
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
@@ -312,6 +338,7 @@ impl Adsp2146x {
         self.sport_reclock(link);
         self.idp_restart(link);
         self.dit_restart();
+        self.src_mute_reclock();
         self.dir_restart(link);
     }
 

@@ -191,7 +191,8 @@ fn host_part(
         h.start_by_loader();
     } else if let Some(img) = img {
         h.load_resident(img, sp_for(img))?;
-        if opts.host.model.reset.is_some() || opts.host.model.dump_starts {
+        let m = &opts.host.model;
+        if m.reset.is_some() || m.dump_starts || m.state_starts {
             h.note_resident_start();
         }
     }

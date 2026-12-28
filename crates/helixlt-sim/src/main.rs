@@ -10,10 +10,12 @@
 
 #[cfg(feature = "snapshot")]
 mod checkpoint;
+mod compare;
 mod debug;
 mod emmc_cut;
 mod emmc_delta;
 mod emmc_read_error;
+mod emmc_trace;
 mod host_image;
 mod hostopts;
 mod injections;
@@ -77,6 +79,10 @@ enum Cmd {
     /// Write the full eMMC image of an image delta (`run --emmc-out-delta`, `emmc-cut
     /// --out-delta`) and check its hash against the delta.
     EmmcMaterialise(emmc_delta::MaterialiseArgs),
+    /// Compare what two runs wrote: two files, or two directories file by file. Names the first
+    /// difference of each and fails if there is one. The commit of the simulator, which its log
+    /// and the write log name, may differ.
+    Compare(compare::CompareArgs),
 }
 
 #[derive(Args, Debug)]
@@ -198,9 +204,10 @@ struct RunArgs {
     /// that remap on write do; `stuck`: it stays unreadable. `timeout` (default): the card sends
     /// no data and waits for CMD12; `timeout-tran`: it sends no data and ends the read by
     /// itself; `crc`: the block arrives with a bad CRC. All set
-    /// DEVICE_ECC_FAILED in the next response. Named in the `run-config:` line.
-    #[arg(long = "emmc-read-error", value_name = "SPEC", value_parser = emmc_read_error::parse)]
-    emmc_read_error: Vec<devices::emmc::ReadError>,
+    /// DEVICE_ECC_FAILED in the next response. `@FILE`: a SPEC in each line. Named in the
+    /// `run-config:` line.
+    #[arg(long = "emmc-read-error", value_name = "SPEC", value_parser = emmc_read_error::parse_given)]
+    emmc_read_error: Vec<emmc_read_error::Given>,
     /// Log every eMMC block write that reaches the card (seq, time, LBA, data) and every
     /// erase to FILE, for offline power-cut images (`emmc-cut`); format in the user guide.
     #[arg(long = "emmc-write-log")]
@@ -222,10 +229,11 @@ struct RunArgs {
     /// their MISO dropped), shifting its word phase: dspN@TIME=HALVES (repeatable).
     #[arg(long = "link-slip")]
     link_slip: Vec<String>,
-    /// Trace every eMMC command: `time_ps CMDn arg blocks resp hash` (blocks = data blocks the
-    /// command moved, CMD17/18 read, CMD24/25 write; resp = the card's 48-bit response, card
-    /// status for R1/R1b, `-` for none or R2; hash = FNV-1a of the data moved, equal hashes for
-    /// equal data, `-` for none), written at the end of the run.
+    /// Trace every command that reaches the card and every read of it, to FILE as the run goes:
+    /// `time_ps CMDn arg blocks resp hash [area=NAME] [failed=N first=K]`; the loader model's
+    /// reads, `time_ps LOADER lba blocks ok|failed hash`; the simulator's own, `time_ps SIM lba
+    /// blocks ok - what=PURPOSE`. The last line `end commands=N` is there only if nothing is
+    /// missing. Format in the user guide.
     #[arg(long = "emmc-trace")]
     emmc_trace: Option<PathBuf>,
     /// Trace every USB packet between the device and its host, the USB/IP exporter or the
@@ -284,6 +292,11 @@ struct RunArgs {
     /// can be repeated exactly, e.g. to compare two simulator builds.
     #[arg(long = "usbip-replay", conflicts_with = "usbip")]
     usbip_replay: Option<PathBuf>,
+    /// End the run this much simulated time after the client closed its USB/IP session (with
+    /// --usbip or --usbip-replay), as --time ends one; the earlier of the two counts. A client
+    /// that comes before that time is over opens a new session: the time runs from its close.
+    #[arg(long = "usbip-end", value_name = "TIME", value_parser = script::parse_time, conflicts_with = "load_snapshot")]
+    usbip_end: Option<Ps>,
     /// Stop with exit code 128+imm on a BKPT other than semihosting.
     #[arg(long = "exit-on-bkpt")]
     exit_on_bkpt: bool,
@@ -457,6 +470,7 @@ fn main() -> ExitCode {
         Cmd::Run(a) => run::run(*a),
         Cmd::EmmcCut(c) => emmc_cut::emmc_cut(&c),
         Cmd::EmmcMaterialise(m) => emmc_delta::materialise(&m),
+        Cmd::Compare(c) => compare::compare(&c),
     };
     match r {
         Ok(code) => code,

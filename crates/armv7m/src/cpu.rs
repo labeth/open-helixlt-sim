@@ -486,6 +486,8 @@ pub struct Cpu {
     pub(crate) timer_deadline: u64,
     /// MPU fetch-check memo: (lo, hi, privileged) window known to be executable.
     pub(crate) fetch_ok: (u32, u32, bool),
+    /// The same for data: a window known to be readable, and one known to be writable.
+    pub(crate) data_ok: [(u32, u32, bool); 2],
     pub diags: Vec<Diag>,
     pub diag_count: u64,
     /// The most recent fault raised by an instruction: (pc, description). For debugging.
@@ -548,6 +550,7 @@ impl Cpu {
             exc_return_req: None,
             timer_deadline: u64::MAX,
             fetch_ok: (1, 0, false),
+            data_ok: [(1, 0, false); 2],
             diags: Vec::new(),
             diag_count: 0,
             last_fault: None,
@@ -1037,7 +1040,7 @@ impl Cpu {
         }
         self.code_gen = self.code_gen.wrapping_add(1);
         self.attn = true;
-        self.fetch_ok = (1, 0, false);
+        self.forget_mpu_windows();
     }
     // TRLC-LINKS: REQ-SIM-020
     /// Snapshot of the complete state (the predecode cache is not part of it).
@@ -1878,7 +1881,18 @@ impl Cpu {
     // TRLC-LINKS: REQ-SIM-001, REQ-SIM-005
     /// The MPU forbids a data access.
     fn mpu_denies(&mut self, addr: u32, write: bool, privileged: bool) -> bool {
-        self.mpu_lookup(addr, (write, false), privileged).is_err()
+        let (lo, hi, p) = self.data_ok[usize::from(write)];
+        if addr >= lo && addr <= hi && p == privileged {
+            return false;
+        }
+        match self.mpu_lookup(addr, (write, false), privileged) {
+            Ok(Some((lo, hi))) => {
+                self.data_ok[usize::from(write)] = (lo, hi, privileged);
+                false
+            }
+            Ok(None) => false,
+            Err(()) => true,
+        }
     }
 
     // TRLC-LINKS: REQ-SIM-001
@@ -1898,11 +1912,7 @@ impl Cpu {
     ) -> Result<u32, Fault> {
         self.drop_regions();
         let Ok((v, w)) = bus.read(addr, size, attr) else {
-            return if self.bus_fault_ignored() {
-                Ok(0)
-            } else {
-                Err(Fault::BusData(addr))
-            };
+            return self.precise_bus_fault(addr).map(|()| 0);
         };
         if self.poll.on {
             self.poll_read((addr, size, v), attr.cycle);
@@ -2039,15 +2049,12 @@ impl Cpu {
             self.bus_yield(bus);
             return Ok(());
         }
-        if self.bus_fault_ignored() {
-            return Ok(());
-        }
         let buffered = self.cfg.v7() && self.st.scb.actlr & 2 == 0;
         if buffered && !strongly_ordered && attr.kind == Kind::Data {
             self.imprecise_bus_fault();
             Ok(())
         } else {
-            Err(Fault::BusData(addr))
+            self.precise_bus_fault(addr)
         }
     }
 
@@ -2285,9 +2292,17 @@ impl Cpu {
     }
 
     // TRLC-LINKS: REQ-SIM-004, REQ-SIM-005
-    /// CCR.BFHFNMIGN: precise data bus faults are ignored at priority -1/-2 (B3.2.8).
-    fn bus_fault_ignored(&self) -> bool {
-        self.cfg.v7() && self.st.scb.ccr & (1 << 8) != 0 && self.exec_prio() < 0
+    /// A precise data bus fault. With CCR.BFHFNMIGN at priority -1 or -2 "the processor sets the
+    /// BFSR bits, ... but otherwise ignores the bus fault" (B1.5.15, B3.2.8): Ok. One of a
+    /// buffered store is imprecise and stays pending there.
+    fn precise_bus_fault(&mut self, addr: u32) -> Result<(), Fault> {
+        let f = Fault::BusData(addr);
+        let ignored = self.cfg.v7() && self.st.scb.ccr & (1 << 8) != 0 && self.exec_prio() < 0;
+        if !ignored {
+            return Err(f);
+        }
+        self.record_fault(f);
+        Ok(())
     }
 
     // TRLC-LINKS: REQ-SIM-001
@@ -2327,7 +2342,7 @@ impl Cpu {
                 self.st.cycles += w as u64;
                 Ok((v >> sh) & 1)
             }
-            Err(_) => Err(Fault::BusData(addr)),
+            Err(_) => self.precise_bus_fault(addr).map(|()| 0),
         }
     }
 
@@ -2350,16 +2365,18 @@ impl Cpu {
             cycle: self.st.cycles,
             pc: self.cur,
         };
-        let (old, w1) = bus.read(ta, size, attr).map_err(|_| Fault::BusData(addr))?;
+        let Ok((old, w1)) = bus.read(ta, size, attr) else {
+            return self.precise_bus_fault(addr);
+        };
         let new = if v & 1 != 0 {
             old | (1 << sh)
         } else {
             old & !(1 << sh)
         };
         self.check_code_write(ta, size.bytes());
-        let w2 = bus
-            .write((ta, size, new), attr)
-            .map_err(|_| Fault::BusData(addr))?;
+        let Ok(w2) = bus.write((ta, size, new), attr) else {
+            return self.precise_bus_fault(addr);
+        };
         self.st.cycles += (w1 + w2) as u64;
         Ok(())
     }

@@ -218,6 +218,24 @@ struct Chan {
     rx_ready: [Ps; 2],
 }
 
+impl Chan {
+    // TRLC-LINKS: REQ-SIM-008
+    /// Disabling the channel flushes its buffers and clears the error status (HWR 11-45,
+    /// 11-46): nothing of the old transfer, also no word half and no awaited last word, goes
+    /// into the next one.
+    fn flush(&mut self) {
+        self.q.clear();
+        self.shifting = false;
+        self.derr = false;
+        self.pack_hi = None;
+        self.pack_lo = None;
+        self.etd_pending = false;
+        self.etd_armed = false;
+        self.last_word_out = false;
+        self.fill_ready = 0;
+    }
+}
+
 #[derive(Clone, Default)]
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct SportState {
@@ -232,6 +250,9 @@ pub(crate) struct SportState {
     tx_frame: u64,
     tx_bits: [[Vec<bool>; 2]; 2],
     tx_active: [bool; 2],
+    /// slots per transmit frame
+    #[cfg_attr(feature = "snapshot", serde(default))]
+    tx_slots: u32,
     /// received wire bits of frames `rx_frame` and `rx_frame + 1`, per channel
     rx_frame: u64,
     rx_bits: [[Vec<bool>; 2]; 2],
@@ -788,6 +809,7 @@ impl Adsp2146x {
         if let Some(e) = self.sport[n].ev.take() {
             self.sched.cancel(e);
         }
+        self.sport_cut_frame(n, link);
         self.sport[n].mode = self.sport_mode(n);
         self.sport[n].timing = None;
         self.sport_pben(n, link);
@@ -805,10 +827,31 @@ impl Adsp2146x {
         self.sport[n].timing = Some(t);
         self.sport_start_frames(n, &t);
         self.sport_schedule_next(n);
-        // the S/PDIF transmitter and IDP channels may be clocked by this SPORT
+        // the S/PDIF transmitter, IDP channels and ASRC may be clocked by this SPORT
         self.dit_restart();
         self.idp_restart(link);
+        self.src_mute_reclock();
         self.restart_followers(n, t.start, link);
+    }
+
+    // TRLC-LINKS: REQ-SIM-008, REQ-SIM-011
+    /// A transmitter stops within a frame: the board gets the bits that have been on the pins.
+    fn sport_cut_frame(&mut self, n: usize, link: &mut dyn CoreLink) {
+        let Some(t) = self.sport[n].timing else {
+            return;
+        };
+        let now = self.now;
+        let s = &mut self.sport[n];
+        let f = s.tx_frame;
+        let sent = (0..t.frame_bits as usize)
+            .take_while(|&k| t.at(f, k as u64 + 1) <= now)
+            .count();
+        for bits in &mut s.tx_bits[0] {
+            bits.iter_mut().skip(sent).for_each(|b| *b = false);
+        }
+        if sent > 0 {
+            self.sport_deliver(n, f, link);
+        }
     }
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
@@ -881,6 +924,7 @@ impl Adsp2146x {
         if !self.sport_master_fs(n) && t.at(f0, 0) < t.start {
             f0 += 1;
         }
+        let slots = self.nslots(n).max(1);
         let s = &mut self.sport[n];
         s.cur = (f0, 0);
         s.tx_frame = f0;
@@ -891,6 +935,7 @@ impl Adsp2146x {
             s.ch[c].started = false;
         }
         s.tx_active = [false; 2];
+        s.tx_slots = slots;
     }
 
     // TRLC-LINKS: REQ-SIM-008
@@ -1092,7 +1137,7 @@ impl Adsp2146x {
     fn sport_deliver(&mut self, n: usize, f: u64, link: &mut dyn CoreLink) {
         let t = self.sport[n].timing.unwrap();
         let at = t.at(f, 0);
-        let ns = self.nslots(n).max(1);
+        let ns = self.sport[n].tx_slots.max(1);
         let slot_bits = slot_bits_of(t.frame_bits as usize, ns as usize) as u32;
         for c in 0..2 {
             if !self.sport[n].tx_active[c] {
@@ -1890,8 +1935,7 @@ impl Adsp2146x {
             }
             ctl &= !spen;
             m &= !mce;
-            self.sport[n].ch[c].derr = false;
-            self.sport[n].ch[c].q.clear();
+            self.sport[n].ch[c].flush();
         }
         self.sset(n, SPCTL, ctl);
         self.sset(n, SPMCTL, m);
@@ -1954,12 +1998,7 @@ impl Adsp2146x {
             let was = old_ctl & spen != 0 || old_m & mce != 0;
             let now = ctl & spen != 0 || m & mce != 0;
             if was && !now {
-                let x = &mut self.sport[n].ch[c];
-                x.q.clear();
-                x.shifting = false;
-                x.derr = false;
-                x.pack_hi = None;
-                x.pack_lo = None;
+                self.sport[n].ch[c].flush();
             }
         }
     }

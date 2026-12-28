@@ -280,6 +280,10 @@ pub struct Exporter {
     port_events: Vec<(Ps, PortFault, bool)>,
     now: Ps,
     plugged: bool,
+    /// The client whose session is open, and when the last session was closed
+    /// ([`Exporter::session_closed`]). Not part of an [`ExporterState`].
+    session: Option<u64>,
+    closed: Option<Ps>,
 }
 
 impl Exporter {
@@ -312,6 +316,8 @@ impl Exporter {
             port_events: Vec::new(),
             now: 0,
             plugged: false,
+            session: None,
+            closed: None,
         }
     }
 
@@ -358,6 +364,26 @@ impl Exporter {
     /// A replay has applied every recorded input.
     pub fn replay_done(&self) -> bool {
         self.replay.is_empty()
+    }
+
+    // TRLC-LINKS: REQ-SIM-023, REQ-SIM-060
+    /// When the last client that had imported the device closed its connection, as in the
+    /// log; `None` before that and while a client's session is open.
+    pub fn session_closed(&self) -> Option<Ps> {
+        self.closed
+    }
+
+    // TRLC-LINKS: REQ-SIM-023, REQ-SIM-060
+    /// Note an applied input that opens or closes a session. A late close of an older
+    /// connection says nothing about the client that has come since.
+    fn note_session(&mut self, now: Ps, i: &Input) {
+        match i {
+            Input::Open { conn } => (self.session, self.closed) = (Some(*conn), None),
+            Input::Close { conn } if self.session == Some(*conn) => {
+                (self.session, self.closed) = (None, Some(now));
+            }
+            _ => {}
+        }
     }
 
     // TRLC-LINKS: REQ-SIM-060
@@ -548,6 +574,7 @@ impl Exporter {
         self.net_inputs(&mut inputs);
         for (i, out) in inputs {
             self.log_input(now, &i);
+            self.note_session(now, &i);
             self.applied += 1;
             self.apply(now, (i, out), dev);
         }

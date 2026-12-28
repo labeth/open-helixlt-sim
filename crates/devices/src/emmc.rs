@@ -26,7 +26,7 @@
 //! not assigned to anyone (JEDEC assigns MIDs on request), product name "SIMMMC".
 
 use crate::emmc_fault::{BusModes, CommandFault, Fault, FaultKind, Faults, OddWrite, ANY_SECTOR};
-use crate::store::CowStore;
+use crate::store::{CowStore, Reader};
 use sim_core::sd::{SdCard, SdCmdResult, SdDataError, SdResponse};
 use sim_core::{Ps, PS_PER_MS, PS_PER_US};
 use std::path::Path;
@@ -692,6 +692,7 @@ impl Emmc {
             cfg,
         };
         e.build_registers();
+        e.account_reads(Some("setup"));
         e
     }
 
@@ -871,6 +872,29 @@ impl Emmc {
             _ => None,
         }
     }
+    // TRLC-LINKS: REQ-SIM-042
+    /// Every area with a store: the account of its reads is kept there, where the data is, so
+    /// that it has every reader.
+    pub fn areas(&mut self) -> [(Partition, &mut CowStore); 3] {
+        let [b1, b2] = &mut self.boot;
+        [
+            (Partition::User, &mut self.user),
+            (Partition::Boot1, b1),
+            (Partition::Boot2, b2),
+        ]
+    }
+    // TRLC-LINKS: REQ-SIM-042
+    /// Keep an account of the reads from now on (or stop it); the simulator's are for `what`.
+    pub fn account_reads(&mut self, what: Option<&'static str>) {
+        for (_, s) in self.areas() {
+            s.account_reads(what.map(Reader::Sim));
+        }
+    }
+    // TRLC-LINKS: REQ-SIM-042
+    /// A command has opened a data phase that is not over.
+    pub fn data_open(&self) -> bool {
+        !matches!(self.phase, Phase::None)
+    }
     // TRLC-LINKS: REQ-SIM-018
     /// The partition and byte position of the next block of an open array read or boot.
     pub fn sending(&self) -> Option<(Partition, u64)> {
@@ -942,7 +966,7 @@ impl Emmc {
                 Some(_) => "no data",
                 None if self.pending & ST_ERROR != 0 => "error status",
                 None => {
-                    self.user.read(place.1, b);
+                    self.device_reads(Partition::User, place.1, b);
                     return Ok(());
                 }
             }
@@ -1110,7 +1134,7 @@ impl Emmc {
     }
     // TRLC-LINKS: REQ-SIM-030
     /// Write only the user-area overlay (written sectors) to `path`.
-    pub fn save_user_overlay(&self, path: &Path) -> std::io::Result<()> {
+    pub fn save_user_overlay(&mut self, path: &Path) -> std::io::Result<()> {
         self.user.save_overlay(path)
     }
 
@@ -2012,6 +2036,15 @@ impl Emmc {
         }
     }
 
+    // TRLC-LINKS: REQ-SIM-018, REQ-SIM-042
+    /// The card reads its own array: every other read of a store is the simulator's.
+    fn device_reads(&mut self, p: Partition, pos: u64, buf: &mut [u8]) {
+        let st = self.store_of(p);
+        let was = st.set_reader(Reader::Device);
+        st.read(pos, buf);
+        st.set_reader(was);
+    }
+
     // TRLC-LINKS: REQ-SIM-018
     // ------------------------------------------------------------------ data
     fn read_block(&mut self, at: Ps, buf: &mut [u8]) -> Result<(), SdDataError> {
@@ -2026,7 +2059,7 @@ impl Emmc {
                 self.read_array_block(at, (part, pos, left), buf)
             }
             (Phase::Boot { part, pos }, State::Boot) => {
-                self.store_of(part).read(pos, buf);
+                self.device_reads(part, pos, buf);
                 self.phase = Phase::Boot {
                     part,
                     pos: pos + buf.len() as u64,
@@ -2088,7 +2121,7 @@ impl Emmc {
             }
             Some(ReadErrorKind::Crc) | None => {}
         }
-        self.store_of(part).read(pos, buf);
+        self.device_reads(part, pos, buf);
         self.block_read(after.0, after.1);
         if bad.is_none() {
             return Ok(());
@@ -2281,9 +2314,18 @@ impl SdCard for Emmc {
         Emmc::read_access_ps(self)
     }
     // TRLC-LINKS: REQ-SIM-018
+    /// BUS_WIDTH; in the bus test (CMD19, CMD14) the host tries the lines it likes.
+    fn data_lines(&self) -> Option<u32> {
+        let in_test = self.state == State::Btst || !self.bus_test.is_empty();
+        (!in_test).then(|| u32::from(self.bus_width().0))
+    }
+    // TRLC-LINKS: REQ-SIM-018
     fn command(&mut self, at: Ps, index: u8, arg: u32) -> SdCmdResult {
         if self.log.len() < self.max_log {
             self.log.push((at, index, arg));
+        }
+        if index != 14 {
+            self.bus_test.clear();
         }
         let fault = self.command_fault(at, (index, arg));
         if fault == Some(CommandFault::Lost) {
@@ -2929,13 +2971,18 @@ mod tests {
     fn bus_test() {
         let mut e = big();
         let t = bring_up(&mut e);
+        assert_eq!(e.data_lines(), Some(1));
         r1(e.command(t, 19, 0));
+        assert_eq!(e.data_lines(), None, "any width");
         e.write_data(t, &[0x5A, 0xA5, 0, 0, 0, 0, 0, 0]).unwrap();
         r1(e.command(t, 14, 0));
+        assert_eq!(e.data_lines(), None);
         let mut b = [0u8; 8];
         e.read_data(t, &mut b).unwrap();
         assert_eq!(&b[..2], &[0xA5, 0x5A]);
         assert_eq!(e.state(), State::Tran);
+        r1(e.command(t, 13, RCA));
+        assert_eq!(e.data_lines(), Some(1));
     }
 
     // TRLC-LINKS: REQ-SIM-018

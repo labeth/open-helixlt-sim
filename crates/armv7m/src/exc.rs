@@ -267,7 +267,7 @@ impl Cpu {
     // TRLC-LINKS: REQ-SIM-004, REQ-SIM-005
     /// Record the status of a MemManage, BusFault or BKPT fault: (exception, HFSR bit on
     /// escalation).
-    fn record_fault(&mut self, f: Fault) -> (u32, u32) {
+    pub(crate) fn record_fault(&mut self, f: Fault) -> (u32, u32) {
         let scb = &mut self.st.scb;
         match f {
             Fault::MemData(a) => {

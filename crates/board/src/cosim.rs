@@ -262,6 +262,12 @@ pub trait Chip: Send {
         Err("this chip cannot be saved to a file".into())
     }
     // TRLC-LINKS: REQ-SIM-020
+    /// What [`Chip::save`] has, as lines ([`sim_core::snaptext`]).
+    #[cfg(feature = "snapshot")]
+    fn save_text(&self) -> Result<String, String> {
+        Err("this chip has no text form".into())
+    }
+    // TRLC-LINKS: REQ-SIM-020
     /// Replace the chip's state with one from [`Chip::save`] of the same chip type, built with
     /// the same firmware and options (feature `snapshot`).
     #[cfg(feature = "snapshot")]
@@ -299,6 +305,10 @@ macro_rules! impl_chip_save {
             $crate::cosim::save_state(self)
         }
         #[cfg(feature = "snapshot")]
+        fn save_text(&self) -> Result<String, String> {
+            $crate::cosim::state_text($crate::cosim::Chip::name(self), self)
+        }
+        #[cfg(feature = "snapshot")]
         fn load(&mut self, data: &[u8]) -> Result<(), String> {
             *self = $crate::cosim::load_state(data)?;
             Ok(())
@@ -312,6 +322,13 @@ macro_rules! impl_chip_save {
 #[cfg(feature = "snapshot")]
 pub fn save_state<T: serde::Serialize + ?Sized>(t: &T) -> Result<Vec<u8>, String> {
     postcard::to_allocvec(t).map_err(|e| format!("snapshot encode: {e}"))
+}
+
+// TRLC-LINKS: REQ-SIM-020
+/// The state `t` of `name` as lines.
+#[cfg(feature = "snapshot")]
+pub fn state_text<T: serde::Serialize + ?Sized>(name: &str, t: &T) -> Result<String, String> {
+    sim_core::snaptext::text(name, t).map_err(|e| format!("{name}: {e}"))
 }
 
 // TRLC-LINKS: REQ-SIM-020
@@ -751,6 +768,19 @@ pub struct Io<'a> {
 }
 
 impl<'a> Io<'a> {
+    // TRLC-LINKS: REQ-SIM-020, REQ-SIM-117
+    /// The state of the whole board now, in the middle of a step: that of the running chip is
+    /// `mine`. The chips after it are where the step before left them.
+    #[cfg(feature = "snapshot")]
+    pub fn board_text(&self, mine: String) -> Result<String, String> {
+        let mut t = mine;
+        for (id, c) in self.chips.iter().enumerate().filter(|c| c.0 != self.me) {
+            let c = c.as_ref().ok_or_else(|| format!("chip {id} is in use"))?;
+            t += &c.save_text()?;
+        }
+        t += &state_text("fabric", &*self.fabric)?;
+        Ok(t)
+    }
     // TRLC-LINKS: REQ-SIM-021
     pub fn me(&self) -> ChipId {
         self.me
@@ -1572,17 +1602,21 @@ impl Board {
     fn quantum_end(&self, t: Ps) -> Option<Ps> {
         let q = self.quantum.max(1);
         let end = ((self.now / q + 1) * q).min(t);
-        let next = (0..self.chips.len())
-            .filter_map(|i| {
-                let a = self.chip(i).next_event();
-                let b = self.fabric.inbox[i].next_time();
-                match (a, b) {
-                    (Some(x), Some(y)) => Some(x.min(y)),
-                    (x, y) => x.or(y),
+        let mut next: Option<Ps> = None;
+        for i in 0..self.chips.len() {
+            let own = self.chip(i).next_event();
+            for x in [own, self.fabric.inbox[i].next_time()]
+                .into_iter()
+                .flatten()
+            {
+                // one thing to do in this quantum is enough to know its end
+                if x <= end {
+                    return Some(end);
                 }
-            })
-            .min()?;
-        Some(end.max(next.min(t)))
+                next = Some(next.map_or(x, |n| n.min(x)));
+            }
+        }
+        Some(next?.min(t))
     }
 
     // TRLC-LINKS: REQ-SIM-021

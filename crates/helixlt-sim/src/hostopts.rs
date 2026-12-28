@@ -6,13 +6,17 @@
 
 use board::helix::HelixBoard;
 use board::hostmodel::{
-    parse_ram, parse_sdram, parse_timing, HostModel, HostSetup, LoaderModel, Overwrite, ResetModel,
-    Unclocked,
+    parse_ram, parse_sdram, parse_timing, peripheral_range, BadAccess, HostModel, HostSetup,
+    LoaderModel, Overwrite, ResetModel, Unclocked, Usb0Faults,
 };
 use devices::emmc_fault::BusModes;
+use sha2::{Digest, Sha256};
 use sim_core::{Ps, PS_PER_S};
 use std::io::Write;
 use std::path::PathBuf;
+
+/// The first line of a file of `--start-state-out`.
+pub(crate) const STATE_HEAD: &str = "helixlt-state 1";
 
 type Host = board::host::HostChip<board::core::Armv7mCore>;
 
@@ -39,7 +43,8 @@ pub(crate) struct HostArgs {
     /// check=image|crc|header, fallback=on|off, unreadable=fallback|stop, wdtof=keep|clear|set,
     /// clocks=spec|reset|rom|NMHz, clocks-off=NAME+NAME, reg=ADDR:VALUE, primask=0|1,
     /// m0=held|ADDR, m0-reg=ADDR:VALUE, word18=ignore|stack|clear:BYTES,
-    /// after-watchdog=start|hang, card=untouched|idle|transfer, bus=works|wide, delay=TIME.
+    /// after-watchdog=start|hang, card=untouched|idle|transfer, bus=works|wide, delay=TIME,
+    /// reg-delay=TIME (after the reg writes, before the image).
     #[arg(long = "loader", value_name = "KEYS", conflicts_with = "spifi")]
     loader: Option<String>,
     /// RAM contents at power-on: zero, or random:SEED.
@@ -57,6 +62,11 @@ pub(crate) struct HostArgs {
     /// fault (bus error) or stall (the core hangs until a reset).
     #[arg(long = "unclocked", value_name = "ignore|fault|stall")]
     unclocked: Option<String>,
+    /// Accesses of a core to the peripherals or SPIFI that go wrong, for tests of the firmware
+    /// (repeatable): ADDR[+LEN]=hang|fault[,core=m4|m0][,from=TIME][,nth=N][,until=reset]. The core
+    /// hangs until it is reset, or gets a bus error.
+    #[arg(long = "bad-access", value_name = "RANGE=HOW")]
+    bad_access: Vec<String>,
     /// Times of the chip, KEY=VALUE separated by commas (default first): watchdog=manual|all|none
     /// (which writes reach the watchdog after three cycles of its clock), crystal=250us|TIME|never,
     /// pll-lock=50us|TIME, freq-mon=100|PERCENT|never (what the CGU measures).
@@ -69,6 +79,11 @@ pub(crate) struct HostArgs {
     /// USB0 refuses the first N flushes of a primed endpoint, as when a packet is in progress.
     #[arg(long = "usb-refuse-flush", value_name = "N", default_value_t = 0)]
     usb_refuse_flush: u32,
+    /// USB0 is broken, for tests of the firmware: no-clock (CLK_M4_USB0 never runs), in-reset
+    /// (USBCMD.RST never clears), prime-stuck[@TIME] (ENDPTPRIME never clears), separated by commas;
+    /// with until=reset only up to the next reset of the chip.
+    #[arg(long = "usb0", value_name = "KEYS")]
+    usb0: Option<String>,
     /// A core in lockup: stop the run, or continue, so that a watchdog can act.
     #[arg(long = "lockup", value_name = "stop|continue")]
     lockup: Option<String>,
@@ -82,6 +97,14 @@ pub(crate) struct HostArgs {
     /// start, or where --dump-state-at says.
     #[arg(long = "dump-state", value_name = "FILE")]
     dump_state: Option<PathBuf>,
+    /// Log the hash of the whole board's state before the first instruction of every start, without
+    /// the loader's options (`start-state: start=N at=TIME sha256=H`), to compare loader models.
+    /// Needs a build with the `snapshot` feature.
+    #[arg(long = "start-state")]
+    start_state: bool,
+    /// Write that state too, as text, to DIR/start-N.state (see `compare`).
+    #[arg(long = "start-state-out", value_name = "DIR", requires = "start_state")]
+    start_state_out: Option<PathBuf>,
     /// `start`, or an address at which the M4 is about to execute (repeatable).
     #[arg(long = "dump-state-at", value_name = "WHERE", requires = "dump_state")]
     dump_state_at: Vec<String>,
@@ -90,6 +113,11 @@ pub(crate) struct HostArgs {
     /// and the DMA to FILE.
     #[arg(long = "access-log", value_name = "FILE")]
     access_log: Option<PathBuf>,
+    /// Log there, too, every access of the cores to ADDR[+LEN] (peripherals or SPIFI, repeatable)
+    /// with the value read or written.
+    #[arg(long = "log-range", value_name = "RANGE", requires = "access_log",
+          value_parser = peripheral_range)]
+    log_range: Vec<(u32, u32)>,
     /// The default loader model starts the unit ([`Self::see_read_errors`]).
     #[arg(skip)]
     model_loader: bool,
@@ -150,12 +178,17 @@ impl HostArgs {
                 .unwrap_or_default(),
             timing: option("--chip-timing", &self.chip_timing, parse_timing)?.unwrap_or_default(),
             flushes_refused: self.usb_refuse_flush,
+            usb0: option("--usb0", &self.usb0, Usb0Faults::parse)?.unwrap_or_default(),
             ram_seed: option("--ram-at-power-on", &self.ram_at_power_on, parse_ram)?.flatten(),
             ..Default::default()
         };
         for o in &self.boot_overwrites {
             m.overwrites
                 .push(Overwrite::parse(o).map_err(|e| format!("--boot-overwrites: {e}"))?);
+        }
+        for b in &self.bad_access {
+            m.bad_accesses
+                .push(BadAccess::parse(b).map_err(|e| format!("--bad-access: {e}"))?);
         }
         m.lockup_goes_on = match self.lockup.as_deref() {
             None | Some("stop") => false,
@@ -171,6 +204,10 @@ impl HostArgs {
                     .push(pc.ok_or_else(|| format!("--dump-state-at {w}: start or an address"))?);
             }
         }
+        if self.start_state && cfg!(not(feature = "snapshot")) {
+            return Err("--start-state needs a build with the `snapshot` feature".into());
+        }
+        m.state_starts = self.start_state;
         m.dump_starts |= self.dump_state.is_some() && self.dump_state_at.is_empty();
         Ok(m)
     }
@@ -218,9 +255,11 @@ impl HostArgs {
             one("ram-at-power-on", &self.ram_at_power_on),
             list("boot-overwrites", &self.boot_overwrites),
             one("unclocked", &self.unclocked),
+            list("bad-access", &self.bad_access),
             one("chip-timing", &self.chip_timing),
             one("emmc-fails-in", &self.emmc_fails_in.map(|m| m.to_string())),
             one("usb-refuse-flush", &refuse),
+            one("usb0", &self.usb0),
             one("lockup", &self.lockup),
             one("sdram-size", &self.sdram_size),
             one("emmc-addressing", &self.emmc_addressing),
@@ -284,6 +323,7 @@ impl HostArgs {
     pub(crate) fn record(&self, hb: &mut HelixBoard, known: Option<&[lpc43xx::pins::PinId]>) {
         if let Some(h) = hb.board.get_mut::<Host>(hb.ids.host) {
             h.record(self.access_log.is_some(), known);
+            h.log.ranges.clone_from(&self.log_range);
         }
     }
 
@@ -296,6 +336,8 @@ impl HostArgs {
         };
         Ok(Record {
             files: (create(&self.dump_state)?, create(&self.access_log)?),
+            states: self.start_state_out.clone(),
+            loader: self.loader.clone(),
         })
     }
 }
@@ -325,6 +367,10 @@ fn host_word(w: &str) -> Result<(u32, u32), String> {
 /// Where the record of the run goes.
 pub(crate) struct Record {
     files: Files,
+    /// `--start-state-out`.
+    states: Option<PathBuf>,
+    /// `--loader`.
+    loader: Option<String>,
 }
 
 impl Record {
@@ -369,7 +415,32 @@ impl Record {
                     .map_err(|e| format!("--dump-state: {e}"))?;
             }
         }
+        for s in std::mem::take(&mut h.states) {
+            self.start_state(&s)?;
+        }
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-SIM-020, REQ-SIM-117
+    /// The line of `--start-state`, and the file.
+    fn start_state(&self, s: &board::host::StartState) -> Result<(), String> {
+        let body = s.text.as_ref().map_err(|e| format!("--start-state: {e}"))?;
+        let text = format!("{STATE_HEAD}\n{body}");
+        let sha = crate::emmc_cut::hex(&Sha256::digest(&text));
+        let at = s.at as f64 / PS_PER_S as f64;
+        eprintln!("start-state: start={} at={at:.9} sha256={sha}", s.start);
+        let (from, keys) = match &s.loader {
+            Some(k) => ("script", k.as_str()),
+            None => ("option", self.loader.as_deref().unwrap_or("-")),
+        };
+        eprintln!("start-loader: start={} from={from} keys={keys}", s.start);
+        let Some(d) = &self.states else {
+            return Ok(());
+        };
+        let p = d.join(format!("start-{}.state", s.start));
+        std::fs::create_dir_all(d)
+            .and_then(|()| std::fs::write(&p, text))
+            .map_err(|e| format!("{}: {e}", p.display()))
     }
 }
 
@@ -431,8 +502,10 @@ mod tests {
         let line = "--chip-restarts 3 --reset-loses local-sram --reset-rules sdram=kept \
                     --host-word 0x40041000=5 --loader first=1 --ram-at-power-on random:7 \
                     --boot-overwrites 0x10080000+512=random --unclocked stall \
+                    --bad-access 0x40006000+0x1000=hang,core=m0,from=2ms,nth=3,until=reset \
                     --chip-timing watchdog=all,crystal=never,pll-lock=1ms,freq-mon=90 \
-                    --emmc-fails-in 8bit,hs --usb-refuse-flush 2 --lockup continue \
+                    --emmc-fails-in 8bit,hs --usb-refuse-flush 2 \
+                    --usb0 no-clock,in-reset,prime-stuck,until=reset --lockup continue \
                     --sdram-size 8M:wrap --emmc-addressing byte";
         let a = args(line).unwrap();
         let s = a.setup().unwrap();
@@ -442,6 +515,23 @@ mod tests {
         assert_eq!(s.model.ram_seed, Some(7));
         assert_eq!(s.model.overwrites.len(), 1);
         assert_eq!(s.model.unclocked, Unclocked::Stall);
+        let bad = BadAccess {
+            addr: 0x4000_6000,
+            len: 0x1000,
+            hangs: true,
+            m4: Some(false),
+            from: PS_PER_S / 500,
+            nth: Some(3),
+            until_reset: true,
+        };
+        assert_eq!(s.model.bad_accesses, [bad]);
+        let usb0 = Usb0Faults {
+            no_clock: true,
+            in_reset: true,
+            primes_stick: Some(0),
+            until_reset: true,
+        };
+        assert_eq!(s.model.usb0, usb0);
         assert!(s.model.lockup_goes_on && !s.model.dump_starts);
         assert_eq!(
             (s.sdram, s.sector_addressing),
@@ -479,12 +569,24 @@ mod tests {
             "--dump-state-at start",
             "--spifi x --loader first=1",
             "--emmc-fails-in 2bit",
+            "--log-range 0x40086000",
+            "--access-log f --log-range 0x10000000",
         ] {
             assert!(args(bad).is_err(), "{bad}");
         }
         for bad in [
             "--chip-restarts 1 --reset-rules x=1",
             "--lockup go",
+            "--usb0 until=reset",
+            "--usb0 no-clock@1ms",
+            "--usb0 dead",
+            "--bad-access 0x40006000",
+            "--bad-access 0x40006000=stop",
+            "--bad-access 0x10000000=fault",
+            "--bad-access 0x40101000+0x2000=fault",
+            "--bad-access 0x40006000+0=fault",
+            "--bad-access 0x40006000=hang,nth=0",
+            "--bad-access 0x40006000=hang,core=m1",
             "--chip-timing freq-mon=x",
             "--chip-timing watchdog=maybe",
             "--loader first=2",

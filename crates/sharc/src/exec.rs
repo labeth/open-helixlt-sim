@@ -48,7 +48,7 @@ pub enum Stop {
     Idle,
     /// A breakpoint address was reached (the instruction there has not executed).
     Breakpoint(u32),
-    /// EMUIDLE executed.
+    /// EMUIDLE executed with `Sharc::software_breakpoints` set.
     EmuIdle,
     /// The simulation cannot continue (fetch outside RAM, undefined opcode in strict mode).
     Halt(String),
@@ -185,9 +185,11 @@ pub struct Sharc {
     /// Violations of the PGR's program-structure rules seen so far (see `LoopRule`); each
     /// distinct one is also reported once (`CoreSide::report`, stderr).
     pub violations: Vec<Violation>,
-    /// A violation of a rule whose hardware behaviour is undefined, in strict mode: the run
-    /// stops with it.
-    halt: Option<String>,
+    /// The run stops with this: a violation of a rule whose hardware behaviour is undefined, in
+    /// strict mode, or an EMUIDLE.
+    halt: Option<Stop>,
+    /// An emulator is attached: EMUIDLE stops the run. Else it is a NOP (PGR 8-6).
+    pub software_breakpoints: bool,
     /// Loop bodies already checked: (top, end) -> the code generation and the addresses of
     /// the last three instructions.
     linted: HashMap<(u32, u32), (u64, [u32; 3])>,
@@ -249,6 +251,7 @@ impl Clone for Sharc {
             prof: None,
             violations: self.violations.clone(),
             halt: None,
+            software_breakpoints: self.software_breakpoints,
             linted: HashMap::default(),
             lr_watch: Vec::new(),
             stats: TierStats::default(),
@@ -981,6 +984,7 @@ impl Sharc {
             prof: std::env::var_os("SHARC_JIT_PROF").map(|_| Box::default()),
             violations: Vec::new(),
             halt: None,
+            software_breakpoints: false,
             linted: HashMap::default(),
             lr_watch: Vec::new(),
             jit_promote_work: 50_000,
@@ -1183,7 +1187,7 @@ impl Sharc {
         if !first && !self.core.idle && self.breakpoints.contains(&self.core.pc) {
             return Some(Stop::Breakpoint(self.core.pc));
         }
-        self.halt.take().map(Stop::Halt)
+        self.halt.take()
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -1904,6 +1908,10 @@ impl Sharc {
         // the instruction may have scheduled an earlier bus event (IOP access, external
         // wait); `step` would process it before the next instruction
         t.limit = t.limit.min(self.event_limit(bus));
+        // or have written TCOUNT of the running timer
+        if let Some(c) = self.timer_cycles_to_expiry() {
+            t.limit = t.limit.min(self.side.cycles + c);
+        }
         if self.side.iop_reads != t.reads0 {
             t.reads0 = self.side.iop_reads;
             self.poll_check(
@@ -1931,16 +1939,21 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-002
     /// Execute one instruction (or one interrupt entry). Breakpoints are ignored. In strict
     /// mode an instruction that breaks a PGR rule with undefined behaviour executes, then the
-    /// next call returns `Stop::Halt`.
+    /// next call returns `Stop::Halt`. An EMUIDLE that stops executes, then returns
+    /// `Stop::EmuIdle`.
     pub fn step(&mut self, bus: &mut dyn SharcBus) -> Result<u32, Stop> {
-        if let Some(m) = self.halt.take() {
-            return Err(Stop::Halt(m));
+        if let Some(stop) = self.halt.take() {
+            return Err(stop);
         }
         self.sync_bus(bus);
         self.side.last_step_cycles = self.side.cycles;
         let r = self.step_one(bus);
         if let Ok(c) = r {
             self.advance(c as u64);
+            if self.halt == Some(Stop::EmuIdle) {
+                self.halt = None;
+                return Err(Stop::EmuIdle);
+            }
         }
         r
     }
@@ -2370,7 +2383,8 @@ impl Sharc {
         self.side.report(msg);
         self.core.pc = pc + 1;
         self.core.insns += 1;
-        Ok(1)
+        self.cost.mem = self.side.take_mem_stalls(); // its fetch
+        Ok(1 + self.cost.mem)
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -2455,7 +2469,9 @@ impl Sharc {
             };
             self.plus_end(&ended);
         }
-        if emu_idle {
+        if emu_idle && self.software_breakpoints {
+            self.halt.get_or_insert(Stop::EmuIdle);
+        } else if emu_idle {
             self.side.report(format!("EMUIDLE at {:#x}", at.pc));
         }
         Ok(1)
@@ -3360,7 +3376,7 @@ impl Sharc {
             self.report_violation(v, &msg);
         }
         if self.strict && v.rule.undefined() && self.halt.is_none() {
-            self.halt = Some(msg);
+            self.halt = Some(Stop::Halt(msg));
         }
     }
 

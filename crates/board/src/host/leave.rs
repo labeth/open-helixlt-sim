@@ -71,6 +71,28 @@ impl<C: ArmCore> HostChip<C> {
     /// The loader reads sectors of the card, once. It meets the unreadable sectors, the injected
     /// faults of reads, a card that is stuck and one without power.
     pub(super) fn loader_reads(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), String> {
+        self.account_card(0);
+        let now = self.chip.now();
+        let r = self.loader_reads_now(lba, buf);
+        let sectors = buf.len().div_ceil(crate::storage::SECTOR) as u64;
+        if let Some(t) = self.emmc_faults.trace.as_mut() {
+            t.loader(now, (lba, buf), r.is_ok());
+        }
+        self.account_card(sectors);
+        r
+    }
+
+    // TRLC-LINKS: REQ-SIM-042
+    /// The trace takes the account of the card's reads, `explained` of which have a line.
+    pub fn account_card(&mut self, explained: u64) {
+        let now = self.chip.now();
+        if let (Some(t), Some(e)) = (self.emmc_faults.trace.as_mut(), self.emmc.as_mut()) {
+            t.account(now, e, explained);
+        }
+    }
+
+    // TRLC-LINKS: REQ-SIM-018, REQ-SIM-030, REQ-SIM-118
+    fn loader_reads_now(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), String> {
         let now = self.chip.now();
         if self.emmc_faults.cut {
             return Err("the card has no power".into());

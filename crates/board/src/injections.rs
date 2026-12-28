@@ -34,6 +34,18 @@ pub struct Injection {
     pub struck: Struck,
 }
 
+/// How [`describe`] begins for a script line that gives the loader other keys.
+const LOADER_LINE: &str = "host Loader(";
+
+impl Injection {
+    // TRLC-LINKS: REQ-SIM-117, REQ-SIM-118
+    /// A `loader` line of the script: it chooses the loader of the next starts and does nothing
+    /// to the unit.
+    pub fn sets_the_loader(&self) -> bool {
+        self.what.starts_with(LOADER_LINE)
+    }
+}
+
 /// What came of an injection: how often it struck, of how often it was to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
@@ -107,6 +119,19 @@ fn ends_a_fault(f: &EmmcFault) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // TRLC-LINKS: REQ-SIM-117, REQ-SIM-118
+    #[test]
+    fn a_loader_line_is_known_among_the_injections() {
+        for (line, want) in [("loader check=crc", true), ("reset pin", false)] {
+            let s = crate::script::parse(&format!("0 {line}")).unwrap();
+            let i = Injection {
+                what: describe(&s[0].action),
+                struck: Struck::Known(true),
+            };
+            assert_eq!(i.sets_the_loader(), want, "{i:?}");
+        }
+    }
 
     // TRLC-LINKS: REQ-SIM-118
     #[test]

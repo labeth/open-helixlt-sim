@@ -551,13 +551,13 @@ struct JitKey {
 
 impl JitKey {
     // TRLC-LINKS: REQ-SIM-002
-    /// Compiled code `c` serves this entry: same body, end, SIMD, memory layout, stalls and
-    /// saturation and rounding mode, and no register guarded that is not guarded now.
+    /// Compiled code `c` serves this entry: same body, loop kind, end, SIMD, memory layout,
+    /// stalls and saturation and rounding mode, and no register guarded that is not guarded now.
     fn fits(&self, c: &crate::jit::Compiled) -> bool {
         let s = &self.spec;
         let same = (c.n, c.end, c.simd, c.plus, c.tag) == (self.n, s.end, s.simd, s.plus, self.tag);
         let mode = c.mode.alusat == s.mode.alusat && c.mode.rnd == s.mode.rnd;
-        same && mode && c.guards & !s.guards == 0
+        same && c.lce == s.lce && mode && c.guards & !s.guards == 0
     }
 }
 
@@ -623,6 +623,8 @@ struct GuardScan {
     bad: u16,
     written: u16,
     step: [u64; 16],
+    /// MODIFY of the register itself: circular when L != 0, whatever CBUFEN says
+    modified: u16,
 }
 
 impl GuardScan {
@@ -659,6 +661,7 @@ impl GuardScan {
             self.bad |= 1 << id;
         } else {
             self.step[is as usize] += (md as i32).unsigned_abs() as u64;
+            self.modified |= 1 << is;
         }
     }
 }
@@ -718,6 +721,7 @@ struct BlockRun {
     irptl0: u32,
     lirptl0: u32,
     gen0: u64,
+    xgen0: Option<u64>,
     pc0: u32,
     xcode: bool,
     no_jit: bool,
@@ -885,7 +889,7 @@ impl Sharc {
     /// empty); None when it must be built.
     fn cached_block(&mut self, k: usize, pc: u32) -> Option<Option<usize>> {
         let gen = self.side.mem.gen();
-        let xgen = self.side.ext.as_ref().and_then(|e| e.code_gen());
+        let xgen = self.ext_code_gen();
         let b = self.blocks[k].as_ref().filter(|b| b.pc == pc)?;
         let current = match b.xgen {
             Some(x) => Some(x) == xgen,
@@ -996,11 +1000,7 @@ impl Sharc {
         Block {
             pc,
             gen: self.side.mem.gen(),
-            xgen: if ext {
-                self.side.ext.as_ref().and_then(|e| e.code_gen())
-            } else {
-                None
-            },
+            xgen: if ext { self.ext_code_gen() } else { None },
             ops: bs.ops,
             jit: None,
             hits: 0,
@@ -1482,6 +1482,9 @@ impl Sharc {
         let l = self.core.dag.l[ru];
         let range = if l != 0 && req.cbuf {
             self.circular_range(req)
+        } else if l != 0 && req.scan.modified >> req.r & 1 != 0 {
+            // linear accesses, but MODIFY wraps
+            None
         } else {
             linear_range(req, self.core.dag.i[ru])
         };
@@ -1565,7 +1568,13 @@ impl Sharc {
             plus: self.side.mem.plus_layout,
             irptl0: self.core.irptl,
             lirptl0: self.core.lirptl,
-            gen0: blk.gen,
+            // an external block does not depend on the internal memory's code
+            gen0: if blk.xgen.is_some() {
+                self.side.mem.gen()
+            } else {
+                blk.gen
+            },
+            xgen0: blk.xgen,
             pc0: blk.pc,
             xcode: blk.xgen.is_some(),
             no_jit: blk.hits == u32::MAX,
@@ -2228,7 +2237,14 @@ impl Sharc {
     /// An interrupt latched or code written since the block run started.
     fn block_disturbed(&self, r: &BlockRun) -> bool {
         let irq = self.core.irptl != r.irptl0 || self.core.lirptl != r.lirptl0;
-        irq || self.side.mem.gen() != r.gen0
+        let code = self.side.mem.gen() != r.gen0 || (r.xcode && self.ext_code_gen() != r.xgen0);
+        irq || code
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// The code generation of the external memory.
+    fn ext_code_gen(&self) -> Option<u64> {
+        self.side.ext.as_ref().and_then(|e| e.code_gen())
     }
 
     // TRLC-LINKS: REQ-SIM-002

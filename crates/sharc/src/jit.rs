@@ -78,6 +78,8 @@ pub struct Compiled {
     pub n: usize,
     /// Loop end address the body was compiled for.
     pub end: u32,
+    /// Compiled for a counter loop (counts CURLCNTR down).
+    pub lce: bool,
     /// The compute mode the code assumes (inline arithmetic is specialised on it).
     pub mode: Mode,
     /// Index registers compiled as guarded (`Sharc::buffer_guards`).
@@ -98,6 +100,7 @@ impl Clone for Compiled {
             f: self.f,
             n: self.n,
             end: self.end,
+            lce: self.lce,
             mode: self.mode,
             guards: self.guards,
             simd: self.simd,
@@ -385,6 +388,7 @@ mod imp {
                 f,
                 n: ops.len(),
                 end: spec.end,
+                lce: spec.lce,
                 mode: spec.mode,
                 guards: spec.guards,
                 simd: spec.simd,

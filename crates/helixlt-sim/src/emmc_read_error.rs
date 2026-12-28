@@ -3,20 +3,58 @@
 //! error, as a card may do after a write torn by a power cut.
 //!
 //! SPEC is `LBA[+COUNT]:heal|stuck[:timeout|timeout-tran|crc]`. The `run-config:` line names every range in
-//! its canonical form (`0xLBA+COUNT:heal:timeout`), so a run with injected errors cannot pass
+//! its canonical form (`0xLBA+COUNT:heal:timeout`), or the count and the hash of a long list, so a run with injected errors cannot pass
 //! for a plain one, and the end of the run prints one `emmc-read-error:` line per range or
 //! sector that was used. Without the option nothing is printed and nothing changes.
 
 use board::helix::HelixBoard;
 use devices::emmc::{ReadError, ReadErrorKind, ReadErrorSector};
+use sha2::{Digest, Sha256};
 
 type Host = board::host::HostChip<board::core::Armv7mCore>;
 
 /// Sectors one option may name (a limit against typing errors: each sector is tracked).
 const MAX_SECTORS: u64 = 1 << 20;
 
+/// Ranges that the `run-config:` line lists; of more it has the count and a hash.
+const LISTED: usize = board::host::RANGES_NAMED;
+
+/// One `--emmc-read-error` value: a range, or those of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Given(pub(crate) Vec<ReadError>);
+
 // TRLC-LINKS: REQ-SIM-018, REQ-SIM-030
-/// One `--emmc-read-error` value.
+/// SPEC, or `@FILE` with a SPEC in each line (`#` starts a comment).
+pub(crate) fn parse_given(s: &str) -> Result<Given, String> {
+    let Some(f) = s.strip_prefix('@') else {
+        return parse(s).map(|e| Given(vec![e]));
+    };
+    let text = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
+    let mut set = Vec::new();
+    for (n, l) in text.lines().enumerate() {
+        let l = l.split('#').next().unwrap_or("").trim();
+        if !l.is_empty() {
+            set.push(parse(l).map_err(|e| format!("{f}, line {}: {e}", n + 1))?);
+        }
+    }
+    if set.is_empty() {
+        return Err(format!("{f}: names no sector"));
+    }
+    let sectors = set.iter().map(|e| e.count).sum::<u64>();
+    if sectors > MAX_SECTORS {
+        return Err(format!("{f}: more than {MAX_SECTORS} sectors"));
+    }
+    Ok(Given(set))
+}
+
+// TRLC-LINKS: REQ-SIM-018
+/// The ranges of all values, in their order.
+pub(crate) fn all(given: &[Given]) -> Vec<ReadError> {
+    given.iter().flat_map(|g| g.0.iter().copied()).collect()
+}
+
+// TRLC-LINKS: REQ-SIM-018, REQ-SIM-030
+/// One range.
 pub(crate) fn parse(s: &str) -> Result<ReadError, String> {
     let bad = || format!("{s}: LBA[+COUNT]:heal|stuck[:timeout|timeout-tran|crc]");
     let mut it = s.split(':');
@@ -73,7 +111,12 @@ pub(crate) fn config_field(set: &[ReadError]) -> String {
         .iter()
         .map(|e| format!("{:#x}+{}:{}", e.first, e.count, mode(e.heal, e.kind)))
         .collect();
-    format!(" emmc-read-error={}", v.join(","))
+    let list = v.join(",");
+    if v.len() > LISTED {
+        let sha = crate::emmc_cut::hex(&Sha256::digest(&list));
+        return format!(" emmc-read-error={}:sha256={sha}", v.len());
+    }
+    format!(" emmc-read-error={list}")
 }
 
 // TRLC-LINKS: REQ-SIM-018, REQ-SIM-020
@@ -195,6 +238,37 @@ mod tests {
         }
     }
 
+    // TRLC-LINKS: REQ-SIM-018, REQ-SIM-030
+    /// A file is the same as its lines given one by one; a long list has its hash in the line.
+    #[test]
+    fn specs_come_from_a_file() {
+        let p = std::env::temp_dir().join(format!("helixlt-sectors-{}", std::process::id()));
+        let read = |text: &str| {
+            std::fs::write(&p, text).unwrap();
+            parse_given(&format!("@{}", p.display()))
+        };
+        let got = read("# never read\n0x40:heal  # one\n\n100+3:stuck:crc\n").unwrap();
+        let one = |s| parse_given(s).unwrap();
+        assert_eq!(
+            all(&[got]),
+            all(&[one("0x40:heal"), one("100+3:stuck:crc")])
+        );
+        let many = |n: u64| {
+            let text: String = (0..n).map(|i| format!("{}:heal\n", 2 * i)).collect();
+            all(&[read(&text).unwrap()])
+        };
+        let (a, b) = (config_field(&many(5000)), config_field(&many(4999)));
+        assert!(a.starts_with(" emmc-read-error=5000:sha256=") && a.len() < 100);
+        assert_ne!(a.split_once("sha256"), b.split_once("sha256"));
+        assert!(config_field(&many(16)).ends_with(",0x1e+1:heal:timeout"));
+        for bad in ["", "# nothing\n", "1:heal\n2\n", "0+0xFFFFF:heal\n0+2:heal"] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+        assert!(read("1:heal\n2").unwrap_err().contains("line 2"));
+        std::fs::remove_file(&p).unwrap();
+        assert!(parse_given(&format!("@{}", p.display())).is_err());
+    }
+
     // TRLC-LINKS: REQ-SIM-018, REQ-SIM-020
     #[test]
     fn errors_are_set_reported_and_checked_on_resume() {
@@ -244,5 +318,18 @@ mod tests {
                  healed=9.000000"
             ]
         );
+        // a long list is one injection
+        let long: Vec<_> = (0..17u32)
+            .map(|i| parse(&format!("{}:heal", 2 * i)).unwrap())
+            .collect();
+        apply(&long, false, &mut hb).unwrap();
+        let h = hb.board.get_mut::<Host>(id).unwrap();
+        for (lba, struck) in [(1, 0), (32, 1)] {
+            let read = h.emmc.as_mut().unwrap().read_sectors(t, lba, &mut [0; 512]);
+            assert_eq!(read.is_err(), struck == 1);
+            let o = h.outcomes();
+            assert_eq!((o.len(), o[0].struck), (1, struck), "{o:?}");
+            assert_eq!(o[0].what, "unreadable sectors, 17 ranges");
+        }
     }
 }

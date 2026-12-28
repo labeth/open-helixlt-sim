@@ -351,6 +351,63 @@ fn a_flush_can_be_refused() {
     assert_eq!(h.r(ENDPTSTAT), 0);
 }
 
+// TRLC-LINKS: REQ-SIM-061, REQ-SIM-118
+#[test]
+fn a_prime_can_stick() {
+    let queued = |after: Ps| {
+        let (mut h, _) = control_in_queued();
+        h.w(ENDPTSETUPSTAT, 1);
+        h.c.set_faults(UsbFaults {
+            primes_stick: Some(h.t + after),
+            ..Default::default()
+        });
+        h
+    };
+    let mut h = queued(10 * PS_PER_US);
+    h.w(ENDPTPRIME, 1 << 16);
+    assert_eq!((h.r(ENDPTPRIME), h.r(ENDPTSTAT)), (0, 1 << 16), "before it");
+    h.us(20);
+    assert_eq!((h.r(ENDPTPRIME), h.r(ENDPTSTAT)), (0, 1 << 16), "it stays");
+    assert_eq!(h.c.struck().primes, 0);
+    let mut h = queued(0);
+    for bits in [1 << 16, 1, 1 << 18] {
+        h.w(ENDPTPRIME, bits);
+        h.us(1000);
+        assert_eq!((h.r(ENDPTPRIME), h.r(ENDPTSTAT)), (bits, 0));
+        assert_eq!(h.c.next_event().filter(|&t| t <= h.t), None);
+        h.c.refuse_flushes(1);
+        h.w(ENDPTFLUSH, bits);
+        assert_eq!(h.r(ENDPTPRIME), bits, "refused");
+        h.w(ENDPTFLUSH, bits);
+        assert_eq!(h.r(ENDPTPRIME), 0);
+    }
+    assert_eq!(h.c.struck().primes, 3);
+    h.c.set_faults(UsbFaults::default());
+    h.w(ENDPTPRIME, 1 << 16);
+    assert_eq!((h.r(ENDPTPRIME), h.r(ENDPTSTAT)), (0, 1 << 16));
+}
+
+// TRLC-LINKS: REQ-SIM-061, REQ-SIM-118
+#[test]
+fn a_controller_reset_can_last_for_ever() {
+    let (mut h, _) = control_in_primed();
+    h.c.set_faults(UsbFaults {
+        in_reset: true,
+        ..Default::default()
+    });
+    assert_eq!(h.r(USBCMD) & CMD_RST, 0, "only once it is written");
+    h.w(USBCMD, CMD_RST);
+    h.us(5000);
+    h.w(USBMODE, 2);
+    h.w(USBCMD, CMD_RS);
+    assert_eq!(h.r(USBCMD) & (CMD_RST | CMD_RS), CMD_RST);
+    assert_eq!((h.r(USBMODE) & 3, h.r(ENDPTSTAT)), (2, 0));
+    assert!(!h.c.running());
+    assert_eq!(h.c.struck().in_reset, 1);
+    h.c.chip_reset();
+    assert_eq!(h.r(USBCMD) & CMD_RST, 0);
+}
+
 // TRLC-LINKS: REQ-SIM-061
 #[test]
 fn control_in_transfer_with_zlt() {

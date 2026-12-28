@@ -4,7 +4,7 @@
 //! reconfigure pins that nobody knows enough about, and what came of the injected faults.
 
 use super::*;
-use crate::hostmodel::{PinKind, PinRoles};
+use crate::hostmodel::{BadSpot, PinKind, PinRoles};
 use crate::injections::{describe, Injection, Outcome, Struck, Switch};
 use crate::script::{Action, EmmcFault};
 use lpc43xx::pins::{self, PinId};
@@ -250,7 +250,15 @@ impl<C: ArmCore> HostChip<C> {
         };
         let faults = self.log.injections.iter().map(one);
         let flushes = self.refused_flushes().into_iter();
-        faults.chain(self.unreadable()).chain(flushes).collect()
+        let bad = |b: &BadSpot| Outcome::once(b.what.to_string(), b.struck > 0);
+        let bad = self.bad.iter().map(bad);
+        let rest = self
+            .unreadable()
+            .into_iter()
+            .chain(flushes)
+            .chain(self.usb0_struck())
+            .chain(bad);
+        faults.chain(rest).collect()
     }
 
     // TRLC-LINKS: REQ-SIM-061, REQ-SIM-118
@@ -263,9 +271,39 @@ impl<C: ArmCore> HostChip<C> {
         })
     }
 
+    // TRLC-LINKS: REQ-SIM-012, REQ-SIM-061, REQ-SIM-118
+    /// The faults of USB0 ([`crate::hostmodel::Usb0Faults`]).
+    fn usb0_struck(&self) -> Vec<Outcome> {
+        let (f, p) = (&self.model.usb0, &self.chip.p);
+        let n = p.usb[0].struck();
+        let all = [
+            (
+                f.no_clock,
+                "CLK_M4_USB0 never runs",
+                p.clocks.ccu1.dead_reads(),
+            ),
+            (f.in_reset, "USB0 controller reset does not end", n.in_reset),
+            (f.primes_stick.is_some(), "USB0 primes do not end", n.primes),
+        ];
+        let given = all.into_iter().filter(|a| a.0);
+        given
+            .map(|(_, what, n)| Outcome::once(what.into(), n > 0))
+            .collect()
+    }
+
     // TRLC-LINKS: REQ-SIM-018, REQ-SIM-118
+    /// Each range of unreadable sectors; a long list ([`RANGES_NAMED`]) is one injection, which
+    /// has struck when any of its sectors was read.
     fn unreadable(&self) -> Vec<Outcome> {
         let Some(e) = &self.emmc else { return vec![] };
+        let n = e.read_errors().len();
+        if n > RANGES_NAMED {
+            let hit = e.read_error_sectors().any(|(_, s)| s.failed > 0);
+            return vec![Outcome::once(
+                format!("unreadable sectors, {n} ranges"),
+                hit,
+            )];
+        }
         let one = |r: &devices::emmc::ReadError| {
             let mut hit = e.read_error_sectors().filter(|(_, s)| s.failed > 0);
             let range = r.first..r.first + r.count;
@@ -275,6 +313,9 @@ impl<C: ArmCore> HostChip<C> {
         e.read_errors().iter().map(one).collect()
     }
 }
+
+/// Ranges of unreadable sectors that count as an injection each.
+pub const RANGES_NAMED: usize = 16;
 
 // TRLC-LINKS: REQ-SIM-118
 /// The fault that `a` switches on or off.

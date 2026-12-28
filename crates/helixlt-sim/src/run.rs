@@ -119,6 +119,8 @@ struct Front {
 /// Simulated time of the run: where it ends, the main-loop step, the script steps to come.
 struct Clock {
     end: Ps,
+    /// The end by `--time`, whatever the USB/IP client does.
+    limit: Ps,
     chunk: Ps,
     steps: std::iter::Peekable<std::vec::IntoIter<script::Step>>,
     time_written: std::time::Instant,
@@ -141,6 +143,8 @@ pub(crate) struct Session<'a> {
     verdict: Option<crate::verdict::Watch>,
     /// SHA-256 of the `--emmc` file, the base of `--emmc-out-delta`.
     pub(crate) emmc_base_sha: Option<[u8; 32]>,
+    /// A hash of the user area that is known, and the written blocks it had then.
+    pub(crate) emmc_sha: Option<(usize, [u8; 32])>,
     injections: crate::injections::Tally,
     pub(crate) misuse: crate::misuse::Printed,
     pub(crate) host_image: crate::host_image::Waiting,
@@ -163,7 +167,8 @@ pub(crate) fn run(mut a: RunArgs) -> R {
     // evidence from a run names the exact simulator source (build.rs)
     eprintln!("simulator commit: {}", env!("HELIXLT_SIM_COMMIT"));
     if a.host.is_none() && a.spifi.is_none() {
-        a.host_opts.see_read_errors(&a.emmc_read_error);
+        let bad = crate::emmc_read_error::all(&a.emmc_read_error);
+        a.host_opts.see_read_errors(&bad);
     }
     let emmc_in = crate::emmc_delta::input(a.emmc.as_deref(), a.emmc_delta.as_deref())?;
     let inputs = load_inputs(&a)?;
@@ -175,6 +180,11 @@ pub(crate) fn run(mut a: RunArgs) -> R {
     let known = list.map(crate::pins::List::known_host_pins);
     a.host_opts.record(&mut hb, known.as_deref());
     crate::emmc_cut::start_write_log(a.emmc_write_log.as_deref(), &mut hb, emmc_in.sha)?;
+    let card_sha = emmc_in.sha;
+    let card_sha = card_sha.filter(|_| crate::emmc_trace::is_image(&mut hb, emmc_in.len));
+    if a.emmc_trace.is_some() {
+        crate::emmc_trace::card_line("start", card_sha, &mut hb);
+    }
     let audio = setup_audio(&a, &mut hb)?;
     let terms = open_terminals(&a, &hb)?;
     let mut gdb = GdbPorts::open(a.gdb.as_deref())?;
@@ -212,6 +222,7 @@ pub(crate) fn run(mut a: RunArgs) -> R {
         pin_list: inputs.pin_list,
         verdict,
         emmc_base_sha: emmc_in.base_sha,
+        emmc_sha: card_sha.map(|h| (0, h)),
         injections: Default::default(),
         host_image: crate::host_image::Waiting::new(&a),
         misuse,
@@ -236,6 +247,7 @@ fn open_verdict(
     let how = crate::verdict::How {
         rules,
         no_dsp: a.no_dsp,
+        resumed: a.load_snapshot.is_some(),
         hold: a.verdict_hold,
     };
     crate::verdict::Watch::open(&how, hb, hosts).map(Some)
@@ -728,9 +740,10 @@ fn setup_traces(a: &RunArgs, hb: &mut HelixBoard) -> Result<Vec<(usize, PathBuf)
     for s in &a.link_slip {
         link_slip(hb, s)?;
     }
-    let host = hb.board.get_mut::<Host>(hb.ids.host);
-    if let Some(h) = host.filter(|_| a.emmc_trace.is_some()) {
-        h.emmc_faults.trace = Some(Vec::new());
+    if let Some(p) = &a.emmc_trace {
+        crate::emmc_trace::start(p, a.load_snapshot.is_some(), hb)?;
+    } else {
+        crate::emmc_trace::none(hb);
     }
     a.spi_log.iter().map(|s| spi_log(hb, s)).collect()
 }
@@ -777,7 +790,8 @@ fn setup_probes(
         .map(|s| parse_dsp_profile(s))
         .collect::<Result<_, _>>()?;
     let restore = load_snapshot(a, hb)?;
-    crate::emmc_read_error::apply(&a.emmc_read_error, a.load_snapshot.is_some(), hb)?;
+    let bad = crate::emmc_read_error::all(&a.emmc_read_error);
+    crate::emmc_read_error::apply(&bad, a.load_snapshot.is_some(), hb)?;
     a.host_opts.apply(a.load_snapshot.is_some(), hb)?;
     let spi_logs = setup_traces(a, hb)?;
     #[cfg(feature = "snapshot")]
@@ -988,6 +1002,9 @@ fn open_usbip(
     a: &RunArgs,
     restore: Option<usbip::server::ExporterState>,
 ) -> Result<Option<usbip::server::Exporter>, String> {
+    if a.usbip_end.is_some() && a.usbip.is_none() && a.usbip_replay.is_none() {
+        return Err("--usbip-end needs --usbip or --usbip-replay".into());
+    }
     if let Some(p) = &a.usbip_replay {
         let log = read_file(p)?;
         let mut e = usbip::server::Exporter::replay(&log, usbip::server::ExportConfig::default())
@@ -1233,6 +1250,7 @@ impl Clock {
         }
         Ok(Clock {
             end,
+            limit: end,
             chunk: step_chunk(hb),
             steps: steps.into_iter().peekable(),
             time_written: std::time::Instant::now(),
@@ -1409,6 +1427,8 @@ impl Session<'_> {
         };
         match usb_state {
             Some(st) => {
+                #[cfg(feature = "snapshot")]
+                crate::emmc_trace::snapshot(&mut self.hb);
                 save_checkpoint_noted(&self.hb, st.as_ref(), &ck.spec.path.clone());
                 ck.saved(now);
             }
@@ -1468,6 +1488,14 @@ impl Session<'_> {
     #[cfg(feature = "snapshot")]
     fn snapshots_due(&mut self, mut t: Ps) -> Result<Ps, String> {
         let now = self.hb.now();
+        if self
+            .probes
+            .snap_saves
+            .iter()
+            .any(|s| s.0.is_some_and(|x| x <= now))
+        {
+            crate::emmc_trace::snapshot(&mut self.hb);
+        }
         let timed = self
             .probes
             .snap_saves
@@ -1546,6 +1574,7 @@ impl Session<'_> {
             return Flow::Stop;
         }
         self.advance_usb();
+        self.end_after_session();
         if self.apply_steps() == Flow::Stop || self.host_output() == Flow::Stop {
             return Flow::Stop;
         }
@@ -1560,6 +1589,32 @@ impl Session<'_> {
         if self.clock.time_written.elapsed() >= std::time::Duration::from_millis(100) {
             let _ = write_time_file(p, self.hb.now());
             self.clock.time_written = std::time::Instant::now();
+        }
+    }
+
+    // TRLC-LINKS: REQ-SIM-023, REQ-SIM-060
+    /// `--usbip-end`: the run ends this long after the last session was closed; while one is
+    /// open, by `--time` alone.
+    fn end_after_session(&mut self) {
+        let (Some(after), Some(e)) = (self.a.usbip_end, self.ports.usb.as_ref()) else {
+            return;
+        };
+        let closed = e.session_closed();
+        let end = closed.map_or(self.clock.limit, |t| {
+            t.saturating_add(after).min(self.clock.limit)
+        });
+        if end == self.clock.end {
+            return;
+        }
+        self.clock.end = end;
+        let s = |t: Ps| t as f64 / PS_PER_S as f64;
+        match closed {
+            Some(t) => eprintln!(
+                "usbip-end: session closed at {:.9} s, the run ends at {:.9} s",
+                s(t),
+                s(end)
+            ),
+            None => eprintln!("usbip-end: a client opened a new session"),
         }
     }
 

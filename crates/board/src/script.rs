@@ -39,7 +39,9 @@
 //! 6s     emmc busy on                   # the card stays busy; `off` lets it go
 //! 6s     emmc fails-in 8bit,hs          # bus modes that carry no data (4bit|8bit|hs|none)
 //! 6s     core m0 hang                   # m4|m0 hang|hardfault|lockup
+//! 6s     core m0 hang 1200us            # stops for that time, then goes on where it was
 //! 6s     reset watchdog                 # watchdog|core|pin|sysreset (needs --chip-restarts)
+//! 6s     loader check=crc,wdtof=clear    # another loader model from the next start on
 //! 6s     powercycle 200ms keep-sram     # host chip, card and RAM off and on (both optional)
 //! 6s     usb bus-reset in 3ms           # also `usb unplug in T`, `usb plug in T`,
 //!                                       # `usb speed full|high [in T]`: the port, T later,
@@ -117,7 +119,7 @@ pub enum EmmcFault {
 }
 
 /// See [`Action::Host`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
 pub enum HostAction {
     /// A fault of the M4 (true) or the M0.
@@ -129,6 +131,8 @@ pub enum HostAction {
     },
     /// USB0 endpoint address (bit 7: IN).
     DisableEndpoint(u8),
+    /// The loader model from the next start on.
+    Loader(Box<crate::hostmodel::ScriptLoader>),
 }
 
 /// What happens to the USB host's port ([`UsbAction::Port`]).
@@ -579,7 +583,7 @@ fn parse_action(rest: &str, line: usize) -> Result<Action, String> {
             Ok(Action::Host(HostAction::DisableEndpoint(ep)))
         }
         "usb" => parse_usb(&w, line).map(Action::Usb),
-        "core" | "reset" | "powercycle" => host_action(&w, line).map(Action::Host),
+        "core" | "reset" | "powercycle" | "loader" => host_action(&w, line).map(Action::Host),
         "stop" | "powercut" | "emmc" => run_action(&w, line),
         o => Err(format!("line {line}: unknown action '{o}'")),
     }
@@ -692,18 +696,28 @@ fn run_action(w: &[&str], line: usize) -> Result<Action, String> {
 }
 
 // TRLC-LINKS: REQ-SIM-023
-/// `core m4|m0 FAULT`, `reset KIND`, `powercycle [TIME] [keep-sram]`.
+/// `core m4|m0 FAULT`, `core m4|m0 hang TIME`, `reset KIND`, `powercycle [TIME] [keep-sram]`,
+/// `loader KEYS`.
 fn host_action(w: &[&str], line: usize) -> Result<HostAction, String> {
+    use crate::host::CoreFault;
     let bad = |s: &str| format!("line {line}: {s}");
     match w {
         ["core", core @ ("m4" | "m0"), fault] => {
             let f = core_fault(fault).ok_or_else(|| bad("hang|hardfault|lockup"))?;
             Ok(HostAction::Core(*core == "m4", f))
         }
-        ["core", ..] => Err(bad("core m4|m0 hang|hardfault|lockup")),
+        ["core", core @ ("m4" | "m0"), "hang", time] => {
+            let t = parse_time(time).map_err(|e| bad(&e))?;
+            Ok(HostAction::Core(*core == "m4", CoreFault::HangFor(t)))
+        }
+        ["core", ..] => Err(bad("core m4|m0 hang [TIME]|hardfault|lockup")),
         ["reset", kind] => scripted_reset(kind)
             .map(HostAction::Reset)
             .ok_or_else(|| bad("reset watchdog|core|pin|sysreset")),
+        ["loader", keys] => crate::hostmodel::ScriptLoader::parse(keys)
+            .map(|l| HostAction::Loader(Box::new(l)))
+            .map_err(|e| bad(&format!("loader: {e}"))),
+        ["loader", ..] => Err(bad("loader KEY=VALUE[,KEY=VALUE...]")),
         ["powercycle", rest @ ..] => {
             let (time, keep_sram) = match rest {
                 [t @ .., "keep-sram"] => (t, true),
@@ -1054,7 +1068,17 @@ mod tests {
                 "core m0 hang",
                 host(HostAction::Core(false, CoreFault::Hang)),
             ),
+            (
+                "core m4 hang 1200us",
+                host(HostAction::Core(true, CoreFault::HangFor(1200 * ms / 1000))),
+            ),
             ("reset pin", host(HostAction::Reset(ScriptedReset::Pin))),
+            (
+                "loader check=crc,wdtof=clear",
+                host(HostAction::Loader(Box::new(
+                    crate::hostmodel::ScriptLoader::parse("check=crc,wdtof=clear").unwrap(),
+                ))),
+            ),
             ("powercycle", cycle(0, false)),
             ("powercycle keep-sram", cycle(0, true)),
             ("powercycle 5ms keep-sram", cycle(5 * ms, true)),
@@ -1075,9 +1099,13 @@ mod tests {
         for bad in [
             "core m1 hang",
             "core m4",
+            "core m4 hang soon",
+            "core m4 lockup 1ms",
             "reset",
             "reset x",
             "powercycle 1ms 2ms",
+            "loader",
+            "loader check=maybe",
             "usb speed",
             "usb unplug 5ms",
             "usb disable-endpoint",

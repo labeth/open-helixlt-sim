@@ -10,6 +10,8 @@ pub mod serial_flash;
 pub mod signal;
 #[cfg(feature = "snapshot")]
 pub mod snap;
+#[cfg(feature = "snapshot")]
+pub mod snaptext;
 pub mod usb;
 
 /// `&'static str` (a name from a static table). Spelled through this alias in state types so

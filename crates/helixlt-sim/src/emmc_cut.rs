@@ -1361,7 +1361,6 @@ fn list_lines(p: &Path) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use board::host::EmmcTraceEntry;
     use board::script::{Action, EmmcFault};
     use sim_core::sd::{SdCard, SdResponse};
     use sim_core::Ps;
@@ -1566,13 +1565,13 @@ mod tests {
     }
 
     /// What a run leaves: the responses the host saw, the eMMC trace and the log line.
-    type RunResult = (Vec<String>, Vec<EmmcTraceEntry>);
+    type RunResult = (Vec<String>, String);
 
     /// What [`Case::run`] saw: responses, trace, `emmc-image:` and `emmc-out:` hashes (full
     /// image, delta).
     struct Ran {
         resp: Vec<String>,
-        trace: Vec<EmmcTraceEntry>,
+        trace: String,
         image: Option<[u8; 32]>,
         out: (Option<[u8; 32]>, Option<[u8; 32]>),
     }
@@ -1636,7 +1635,8 @@ mod tests {
             let mut hb = self.board(&inp);
             start_write_log(self.log, &mut hb, inp.sha).unwrap();
             let id = hb.ids.host;
-            hb.board.get_mut::<Host>(id).unwrap().emmc_faults.trace = Some(Vec::new());
+            let tr = self.base.with_extension("trace");
+            crate::emmc_trace::start(&tr, false, &mut hb).unwrap();
             if let Some(k) = self.cut {
                 hb.apply(&Action::Emmc(EmmcFault::CutAfterWrites(k)))
                     .unwrap();
@@ -1649,8 +1649,10 @@ mod tests {
                 crate::power_cut_now(&mut hb);
             }
             finish_write_log(self.log, &mut hb).unwrap();
+            crate::emmc_trace::finish(&tr, &mut hb).unwrap();
+            let trace = std::fs::read_to_string(&tr).unwrap();
+            assert!(trace.lines().last().unwrap().starts_with("end commands="));
             let h = hb.board.get_mut::<Host>(id).unwrap();
-            let trace = h.emmc_faults.trace.clone().unwrap();
             let st = h
                 .emmc
                 .as_mut()

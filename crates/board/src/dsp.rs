@@ -987,6 +987,13 @@ impl Chip for DspChip {
     }
     // TRLC-LINKS: REQ-SIM-020
     #[cfg(feature = "snapshot")]
+    fn save_text(&self) -> Result<String, String> {
+        let name = Chip::name(self);
+        let core = crate::cosim::state_text(&format!("{name}.sharc"), &self.sharc.snapshot())?;
+        Ok(core + &crate::cosim::state_text(name, self)?)
+    }
+    // TRLC-LINKS: REQ-SIM-020
+    #[cfg(feature = "snapshot")]
     fn load(&mut self, data: &[u8]) -> Result<(), String> {
         type Saved = (
             sharc::exec::Snapshot,

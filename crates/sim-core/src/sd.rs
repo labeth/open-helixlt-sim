@@ -85,6 +85,16 @@ pub trait SdCard {
     fn read_access_ps(&self) -> Ps {
         0
     }
+    // TRLC-LINKS: REQ-SIM-018, REQ-SIM-042
+    /// The bus did not carry a block, for a reason of the controller: `data`, which it sent and
+    /// the card was not given, or (None) the block that the card has just sent.
+    fn block_lost(&mut self, _at: Ps, _data: Option<&[u8]>) {}
+    // TRLC-LINKS: REQ-SIM-018
+    /// The number of data lines the card uses now; data gets through only when the controller
+    /// uses as many. None: any width will do.
+    fn data_lines(&self) -> Option<u32> {
+        None
+    }
     // TRLC-LINKS: REQ-SIM-018
     /// Card presence (the CD pin / socket); an eMMC is always present.
     fn present(&self) -> bool {

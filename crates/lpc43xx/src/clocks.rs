@@ -901,6 +901,9 @@ pub struct Ccu {
     pm: u32,
     /// CFG value per branch, indexed by CFG offset / 8 (None = no branch at that offset).
     cfg: Vec<Option<u32>>,
+    /// A branch that never runs, for tests, and how often its status was read.
+    dead: Option<u16>,
+    dead_reads: u32,
     diag: Diag,
 }
 
@@ -919,6 +922,8 @@ impl Ccu {
             which,
             pm: 0,
             cfg: vec![None; 0x170],
+            dead: None,
+            dead_reads: 0,
             diag,
         };
         c.reset();
@@ -933,12 +938,25 @@ impl Ccu {
             self.cfg[b.off as usize / 8] = Some(1);
         }
     }
+    // TRLC-LINKS: REQ-SIM-012, REQ-SIM-118
+    /// Fault for tests: `branch` of this unit never runs, whatever CFG says; None: all do.
+    pub fn set_dead(&mut self, branch: Option<u16>) {
+        self.dead = branch;
+    }
+    // TRLC-LINKS: REQ-SIM-118
+    /// How often the status of a dead branch was read.
+    pub fn dead_reads(&self) -> u32 {
+        self.dead_reads
+    }
     // TRLC-LINKS: REQ-SIM-012
     /// Effective run state of a branch (the STAT register's RUN bit).
     pub fn running(&self, off: u16) -> bool {
         let Some(c) = self.get(off) else {
             return false;
         };
+        if self.dead == Some(off) {
+            return false;
+        }
         // PD in the PM register switches off clocks that have WAKEUP set (Table 156).
         c & 1 != 0 && !(self.pm & 1 != 0 && c & 4 != 0)
     }
@@ -1017,6 +1035,9 @@ impl Peripheral for Ccu {
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
     fn read(&mut self, a: &Access, off: u32, size: u8) -> u32 {
         let o = off & !3;
+        if self.dead.is_some_and(|d| u32::from(d) + 4 == o) {
+            self.dead_reads += 1;
+        }
         let v = match o {
             0x000 => Some(self.pm),
             0x004 => Some(self.base_stat()),

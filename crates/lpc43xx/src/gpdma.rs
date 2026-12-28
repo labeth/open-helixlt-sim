@@ -231,6 +231,14 @@ impl Gpdma {
     pub fn set_clock(&mut self, hz: Option<u64>) {
         self.clk_hz = hz;
     }
+    // TRLC-LINKS: REQ-SIM-012
+    pub fn clock_hz(&self) -> Option<u64> {
+        self.clk_hz
+    }
+    // TRLC-LINKS: REQ-SIM-012
+    pub fn clocked(&self) -> bool {
+        self.clk_hz.is_some()
+    }
 
     // TRLC-LINKS: REQ-SIM-008
     fn mask_tc(&self) -> u32 {

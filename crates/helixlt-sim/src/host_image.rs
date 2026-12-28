@@ -7,6 +7,7 @@ use crate::emmc_cut::hex;
 use board::helix::HelixBoard;
 use board::hostmodel::FirstImage;
 use devices::emmc::Partition;
+use devices::store::Reader;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -39,8 +40,11 @@ fn started(given: Option<&Path>, hb: &mut HelixBoard) -> Option<String> {
     }
     let host = hb.board.get_mut::<Host>(hb.ids.host)?;
     let store = host.emmc.as_mut()?.store(Partition::User)?;
+    let was = store.set_reader(Reader::Sim("host-image-line"));
     let mut read = |at: u64, b: &mut [u8]| store.read(at, b);
-    let img = board::storage::read_record(&mut read, 0)?;
+    let img = board::storage::read_record(&mut read, 0);
+    store.set_reader(was);
+    let img = img?;
     Some(record_line(0, &img))
 }
 

@@ -171,8 +171,69 @@ const PAGES: [(u32, Blk); 39] = [
     (0x400C_5000, Blk::Ssp(1)),
 ];
 
+/// What an access needs to know about its page, looked up once in the lists of this file.
+#[derive(Clone, Copy)]
+struct PageInfo {
+    blk: Option<Blk>,
+    clock: Option<Branch>,
+    read: Option<RegRead>,
+}
+
+impl PageInfo {
+    // TRLC-LINKS: REQ-SIM-008, REQ-SIM-021
+    fn search(addr: u32) -> Self {
+        let blk = find_block(addr).map(|b| b.0);
+        PageInfo {
+            blk,
+            clock: blk.and_then(reg_clock),
+            read: blk.and_then(|b| REG_READS.iter().find(|e| e.0 == b).map(|e| e.1)),
+        }
+    }
+}
+
+/// The pages from 0x4000_0000 on; the few modelled ones above them are searched each time.
+static PAGE_INFO: std::sync::LazyLock<[PageInfo; 0x100]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| PageInfo::search(0x4000_0000 + (u32::try_from(i).unwrap_or(0) << 12)))
+});
+
+// TRLC-LINKS: REQ-SIM-008, REQ-SIM-021
+#[inline]
+fn page_info(addr: u32) -> PageInfo {
+    let page = (addr.wrapping_sub(0x4000_0000) >> 12) as usize;
+    match PAGE_INFO.get(page) {
+        Some(p) => *p,
+        None => PageInfo::search(addr),
+    }
+}
+
 // TRLC-LINKS: REQ-SIM-008
+/// The block of a register address and the offset in it.
+#[inline]
 fn decode(addr: u32) -> Option<(Blk, u32)> {
+    let b = page_info(addr).blk?;
+    let base = if b == Blk::GpioPort {
+        0x400F_4000
+    } else {
+        addr & !0xFFF
+    };
+    Some((b, addr - base))
+}
+
+// TRLC-LINKS: REQ-SIM-008, REQ-SIM-021
+/// Registers that programs poll and whose read function has the block as `&self` (but for the
+/// block's time): those of the SD/MMC controller without its FIFO, and of the USB controllers.
+#[inline]
+fn only_looks(addr: u32) -> bool {
+    match page_info(addr).blk {
+        Some(Blk::Sdmmc) => addr & 0xFFF < 0x100,
+        Some(Blk::Usb(_)) => true,
+        _ => false,
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-008
+/// [`decode`] from the lists.
+fn find_block(addr: u32) -> Option<(Blk, u32)> {
     let page = addr & !0xFFF;
     let off = addr & 0xFFF;
     if (0x400F_4000..=0x400F_7000).contains(&page) {
@@ -346,6 +407,13 @@ pub struct Lpc4350 {
     nx: [Cell<Option<Ps>>; NB],
     #[cfg_attr(feature = "snapshot", serde(skip))]
     clean: Cell<u32>,
+    /// The earliest of `nx`, current while `clean` has every block.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    nx_min: Cell<Option<Ps>>,
+    /// All interrupt lines with the USB levels they were put together for, current while
+    /// `irq_src` is empty.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    irq_all: Cell<((u64, u32), u8)>,
     /// Interrupt sources (see `NS`) whose levels may have changed since they were cached.
     #[cfg_attr(feature = "snapshot", serde(skip, default = "all_dirty"))]
     irq_src: Cell<u64>,
@@ -979,7 +1047,9 @@ impl Periphs {
     /// Register read of an on-chip block (no catch-up; the caller has done it).
     fn reg_read(&mut self, a: &Access, addr: u32, size: u8) -> Option<u32> {
         let (b, off) = decode(addr)?;
-        if let Some(br) = self.stopped_clock(b) {
+        let page = page_info(addr);
+        let stopped = page.clock.filter(|br| !self.clocks.branch_running(*br));
+        if let Some(br) = stopped {
             self.diag.misuse(
                 a.now,
                 "CHIP",
@@ -990,8 +1060,9 @@ impl Periphs {
         if let Blk::Stub(i) = b {
             return Some(self.stubs[i].read(a, off, size));
         }
-        let f = REG_READS.iter().find(|e| e.0 == b).map(|e| e.1);
-        let f = f.expect("GPDMA registers are not reachable from the GPDMA itself");
+        let f = page
+            .read
+            .expect("GPDMA registers are not reachable from the GPDMA itself");
         Some(f(self, a, off, size))
     }
 
@@ -999,6 +1070,13 @@ impl Periphs {
     /// The register-interface branch clock of block `b`, if it has one and it is stopped.
     fn stopped_clock(&self, b: Blk) -> Option<Branch> {
         reg_clock(b).filter(|br| !self.clocks.branch_running(*br))
+    }
+
+    // TRLC-LINKS: REQ-SIM-012, REQ-SIM-016
+    /// The M0 is out of reset, but its branch clock is off (CLK_M4_M0APP, UM10503 Table 154):
+    /// it stands still until the clock runs.
+    fn m0_without_clock(&self) -> bool {
+        !self.clocks.branch_running(branch::M4_M0APP) && !self.rgu.m0app_held()
     }
 
     // TRLC-LINKS: REQ-SIM-008
@@ -1021,6 +1099,7 @@ impl Periphs {
         let pads = (&self.scu, &self.gpio);
         let watch = self.pin_watch.as_ref();
         let before = watch.and_then(|w| w.before(addr, pads));
+        let m0_stood = self.m0_without_clock();
         let f = REG_WRITES.iter().find(|e| e.0 == b).map(|e| e.1);
         f.expect("GPDMA registers are not reachable from the GPDMA itself")(
             self,
@@ -1028,6 +1107,13 @@ impl Periphs {
             (off, size),
             value,
         );
+        if self.m0_without_clock() && !m0_stood {
+            self.diag.misuse(
+                a.now,
+                "CHIP",
+                "the M0 is out of reset with M4_M0APP stopped: it does not execute",
+            );
+        }
         if matches!(b, Blk::Scu | Blk::GpioPort | Blk::Ssp(_) | Blk::I2s(_)) {
             self.look_at_pins(a.now);
         }
@@ -1854,6 +1940,8 @@ impl Lpc4350 {
             trace: None,
             nx: Default::default(),
             clean: Cell::new(0),
+            nx_min: Cell::new(None),
+            irq_all: Cell::new(((0, 0), u8::MAX)),
             irq_src: Cell::new(u64::MAX),
             irq_contrib: Default::default(),
             poke: Cell::new(true),
@@ -1892,6 +1980,38 @@ impl Lpc4350 {
         self.after_access(a.now, ext, mem);
         self.record(a, (addr, size), (false, v));
         v
+    }
+
+    // TRLC-LINKS: REQ-SIM-007, REQ-SIM-008, REQ-SIM-021
+    /// [`Lpc4350::read`] of a register whose read changes nothing, while nothing else is to be
+    /// done up to `a.now`: the value and the chip's next event. Such a read leaves the chip as
+    /// it was but for the time, as [`Lpc4350::run_idle_until`] does, so no block has to look at
+    /// it. None: not such a read or not such a time; nothing has happened, use `read`.
+    #[inline]
+    pub fn look(&mut self, a: &Access, (addr, size): (u32, u8)) -> Option<(u32, Option<Ps>)> {
+        if !only_looks(addr) {
+            return None;
+        }
+        let next = self.next_event();
+        if !self.run_idle_until(a.now, next) {
+            return None;
+        }
+        let v = self.read_now(a, (addr, size));
+        self.record(a, (addr, size), (false, v));
+        debug_assert!(!self.touched() && next == self.next_event(), "{addr:#x}");
+        Some((v, next))
+    }
+
+    // TRLC-LINKS: REQ-SIM-004, REQ-SIM-021
+    /// [`Lpc4350::irqs`] right after a [`Lpc4350::look`] that gave a value.
+    #[inline]
+    pub fn irqs_after_look(&self) -> (u64, u32) {
+        let (all, usb) = self.irq_all.get();
+        if self.irq_src.get() == 0 && usb == self.usb_seen.get() {
+            debug_assert_eq!(all, self.refresh_irqs());
+            return all;
+        }
+        self.refresh_irqs()
     }
 
     // TRLC-LINKS: REQ-SIM-007, REQ-SIM-008
@@ -2027,6 +2147,8 @@ impl Lpc4350 {
             Blk::Creg => self.irq_mark(S_CREG),
             Blk::EventRouter => self.irq_mark(S_EVR),
             _ if cache_slot(b).is_some() => {}
+            // its lines are looked at every time
+            Blk::Usb(_) => {}
             _ => self.irq_src.set(u64::MAX),
         }
     }
@@ -2034,6 +2156,13 @@ impl Lpc4350 {
     // TRLC-LINKS: REQ-SIM-012
     /// Push clock-tree changes into the blocks (after register writes or HLE presets).
     pub fn sync_clocks(&mut self, now: Ps) {
+        if self.p.clock_gen == self.p.clocks.generation() && self.gpdma.clocked() {
+            debug_assert_eq!(
+                self.gpdma.clock_hz(),
+                self.p.clocks.branch_hz(branch::M4_DMA)
+            );
+            return;
+        }
         if self.p.clock_gen != self.p.clocks.generation() {
             self.dirty_all();
         }
@@ -2111,15 +2240,16 @@ impl Lpc4350 {
     /// Earliest pending event of any block.
     pub fn next_event(&self) -> Option<Ps> {
         let p = &self.p;
-        let mut t: Option<Ps> = None;
+        if self.clean.get() != ALL_BLOCKS {
+            let all = (0..NB).filter_map(|i| self.cached_next(i)).min();
+            self.nx_min.set(all);
+        }
+        let mut t = self.nx_min.get();
         let mut m = |x: Option<Ps>| {
             if let Some(x) = x {
                 t = Some(t.map_or(x, |t: Ps| t.min(x)));
             }
         };
-        for i in 0..NB {
-            m(self.cached_next(i));
-        }
         m(p.clocks.cgu.next_lock(self.now));
         m(p.sdmmc.busy_end(self.now));
         for u in &p.usb {
@@ -2207,6 +2337,10 @@ impl Lpc4350 {
     // TRLC-LINKS: REQ-SIM-021
     /// Run all blocks to time `t`.
     pub fn run_until(&mut self, t: Ps, ext: &mut dyn Ext, mem: &mut dyn DmaBus) {
+        // most calls come between two events: then only the time moves
+        if self.run_idle_until(t, self.next_event()) {
+            return;
+        }
         let mut g = RunGuard::default();
         while let Some(n) = self.next_event() {
             if n > t || self.stuck_at(n, &mut g) {
@@ -2295,6 +2429,10 @@ impl Lpc4350 {
     // TRLC-LINKS: REQ-SIM-021
     /// Cache slots that must be advanced to `now`, as a bit mask.
     fn due_mask(&self, now: Ps) -> u32 {
+        let current = !self.eager && self.clean.get() == ALL_BLOCKS;
+        if current && self.nx_min.get().is_none_or(|t| t > now) {
+            return 0;
+        }
         (0..NB).fold(0, |m, i| m | (self.due(i, now) as u32) << i)
     }
 
@@ -2470,6 +2608,11 @@ impl Lpc4350 {
         if self.eager {
             return (self.m4_irqs_full(), self.m0_irqs_full());
         }
+        let (all, usb) = self.irq_all.get();
+        let levels = self.usb_levels();
+        if self.irq_src.get() == 0 && usb == levels {
+            return all;
+        }
         let dirty = self.irq_src.get() | 3 << S_USB;
         self.irq_src.set(0);
         let (mut m4, mut m0) = (0u64, 0u32);
@@ -2481,6 +2624,7 @@ impl Lpc4350 {
             m4 |= a;
             m0 |= b;
         }
+        self.irq_all.set(((m4, m0), levels));
         (m4, m0)
     }
 
@@ -2520,6 +2664,12 @@ impl Lpc4350 {
     /// M0APP held in reset (RGU RESET_CTRL1 bit 24).
     pub fn m0_held(&self) -> bool {
         self.p.rgu.m0app_held()
+    }
+    // TRLC-LINKS: REQ-SIM-012, REQ-SIM-016
+    /// The M0's branch clock runs (CLK_M4_M0APP): without it the core does not execute.
+    #[inline]
+    pub fn m0_clocked(&self) -> bool {
+        self.p.clocks.branch_running(branch::M4_M0APP)
     }
     // TRLC-LINKS: REQ-SIM-016
     pub fn m4_memmap(&self) -> u32 {
@@ -3768,6 +3918,76 @@ mod tests {
             output: out::M0APP,
             active: false
         }));
+        // CLK_M4_M0APP off while the M0 is out of reset: noted once, and again at a release
+        let misuses = |c: &Lpc4350| c.diag().count(crate::diag::Severity::Misuse);
+        let clock = 0x4005_1000 + branch::M4_M0APP.off as u32;
+        for (addr, v, notes) in [
+            (clock, 0, 2),
+            (clock, 0, 2),
+            (0x4005_3104, 1 << 24, 2),
+            (0x4005_3104, 0, 3),
+            (clock, 1, 3),
+        ] {
+            c.write(&a, (addr, 4, v), (&mut e, &mut m));
+            assert_eq!(misuses(&c), notes, "{addr:#x} = {v:#x}");
+        }
+        assert!(c.m0_clocked());
+    }
+
+    // TRLC-LINKS: REQ-SIM-007, REQ-SIM-021
+    /// A read that only looks gives what the plain read gives and changes nothing; with
+    /// something to do, or at a register whose read does something, there is no such read.
+    #[test]
+    fn a_look_is_a_read_that_changes_nothing() {
+        let (mut c, mut m) = chip();
+        c.diag().set_strict(false);
+        let mut e = NoExt;
+        let us = |n: u64| Access::m4(n * sim_core::PS_PER_US);
+        // USB0 as a device, with its 1 ms interrupt
+        for (addr, v) in [(0x4000_61A8, 2), (0x4000_61A4, 1 << 29)] {
+            c.write(&us(1), (addr, 4, v), (&mut e, &mut m));
+        }
+        c.run_until(us(2).now, &mut e, &mut m);
+        assert!(c.next_event().is_some_and(|t| t < us(1100).now));
+        let late = c.look(&us(1100), (0x4000_4048, 4));
+        assert!(
+            late.is_none() && c.now() == us(2).now,
+            "an event comes first"
+        );
+        let polled = [
+            0x4000_4044,
+            0x4000_4048,
+            0x4000_6144,
+            0x4000_61A4,
+            0x4000_61AC,
+            0x4000_61BC,
+        ];
+        let mut seen = 0;
+        for t in (3..2500).step_by(7) {
+            for addr in polled {
+                let mut plain = c.clone();
+                let before = (c.irqs(), c.next_event());
+                let v = plain.read(&us(t), (addr, 4), (&mut e, &mut m));
+                let looked = c.look(&us(t), (addr, 4));
+                if let Some((w, next)) = looked {
+                    seen += 1;
+                    assert_eq!((w, c.irqs_after_look()), (v, before.0), "{addr:#x}");
+                    assert_eq!((next, c.next_event()), (before.1, before.1));
+                    assert!(before.1.is_none_or(|n| n > us(t).now));
+                } else {
+                    c.read(&us(t), (addr, 4), (&mut e, &mut m));
+                }
+                assert_eq!((c.now(), c.irqs()), (plain.now(), plain.irqs()));
+                assert_eq!(c.next_event(), plain.next_event(), "{addr:#x} at {t} us");
+            }
+            c.run_until(us(t).now, &mut e, &mut m);
+        }
+        assert!(seen > 1000, "{seen}");
+        let t = us(2600);
+        c.run_until(t.now, &mut e, &mut m);
+        for addr in [0x4000_4100, 0x4008_4008, 0x4008_1000, 0x4000_2000] {
+            assert!(c.look(&t, (addr, 4)).is_none(), "{addr:#x}");
+        }
     }
 
     // TRLC-LINKS: REQ-SIM-016, REQ-SIM-012, REQ-SIM-008

@@ -370,6 +370,25 @@ impl Default for EpDir {
     }
 }
 
+/// Faults of a controller for tests of its driver; UM10503 describes none of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub struct UsbFaults {
+    /// USBCMD.RST, once written, reads 1 for ever, and the controller stays off the bus.
+    pub in_reset: bool,
+    /// Bits written to ENDPTPRIME from this time on stay there, and no endpoint gets ready. A
+    /// flush clears them.
+    pub primes_stick: Option<Ps>,
+}
+
+/// How often the [`UsbFaults`] have struck.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub struct UsbStruck {
+    pub in_reset: u32,
+    pub primes: u32,
+}
+
 /// One LPC43xx USB device controller (USB0 or USB1). `Clone` gives a snapshot; the clone
 /// shares the `Diag` sink. `Default` is a field-wise zero state, not a reset controller: use
 /// [`UsbController::new`].
@@ -416,6 +435,9 @@ pub struct UsbController {
     vbus_change_at: Option<Ps>,
     /// So many flushes of a primed endpoint are still to be refused.
     refuse_flushes: u32,
+    /// Faults a test asks for, and how often each has struck.
+    faults: UsbFaults,
+    struck: UsbStruck,
     id_pin: bool,
     id_debounced: bool,
     sri_next: Option<Ps>,
@@ -584,8 +606,8 @@ const REG_WRITES: [(u32, RegSet); 24] = [
     (ENDPTSETUPSTAT, |c, _, v| {
         c.setupstat &= !(v & ((1 << c.nep()) - 1))
     }),
-    (ENDPTPRIME, |c, _, v| {
-        c.prime_pending |= v & c.inst.ep_mask()
+    (ENDPTPRIME, |c, now, v| {
+        c.write_prime(now, v & c.inst.ep_mask())
     }),
     (ENDPTFLUSH, |c, _, v| c.flush_command(v & c.inst.ep_mask())),
     (ENDPTCOMPLETE, |c, _, v| {
@@ -741,7 +763,7 @@ impl UsbController {
                 t = Some(t.map_or(x, |t| t.min(x)));
             }
         };
-        if self.prime_pending != 0 {
+        if self.prime_pending != 0 && !self.primes_stick() {
             take(Some(self.now));
         }
         take(self.itc_open_at);
@@ -762,7 +784,7 @@ impl UsbController {
         self.advance_vbus();
         self.advance_itc();
         self.advance_sri();
-        if self.prime_pending != 0 {
+        if self.prime_pending != 0 && !self.primes_stick() {
             let bits = std::mem::take(&mut self.prime_pending);
             self.do_prime(bits, mem);
         }
@@ -1406,6 +1428,35 @@ impl UsbController {
         self.refuse_flushes = n;
     }
 
+    // TRLC-LINKS: REQ-SIM-061, REQ-SIM-118
+    /// The faults from now on. What hung under a fault that is not among them ends.
+    pub fn set_faults(&mut self, f: UsbFaults) {
+        self.faults = f;
+        if !f.in_reset {
+            self.cmd &= !CMD_RST;
+        }
+    }
+
+    // TRLC-LINKS: REQ-SIM-118
+    pub fn struck(&self) -> UsbStruck {
+        self.struck
+    }
+
+    // TRLC-LINKS: REQ-SIM-061, REQ-SIM-118
+    fn primes_stick(&self) -> bool {
+        self.faults.primes_stick.is_some_and(|t| self.now >= t)
+    }
+
+    // TRLC-LINKS: REQ-SIM-061, REQ-SIM-118
+    fn write_prime(&mut self, now: Ps, bits: u32) {
+        self.prime_pending |= bits;
+        if bits != 0 && self.faults.primes_stick.is_some_and(|t| now >= t) {
+            self.struck.primes += 1;
+            let t = format!("injected: the prime of endpoints {bits:#x} does not end");
+            self.diag.info(now, self.inst.name(), t);
+        }
+    }
+
     // TRLC-LINKS: REQ-SIM-118
     /// Refusals still to come.
     pub fn flushes_to_refuse(&self) -> u32 {
@@ -1951,11 +2002,20 @@ impl UsbController {
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-061
     fn write_usbcmd(&mut self, now: Ps, v: u32) {
+        if self.cmd & CMD_RST != 0 {
+            return; // a reset that never ends (`UsbFaults::in_reset`)
+        }
         if v & CMD_RST != 0 {
             // Reset completes at once: RST reads 0 afterwards (Table 464).
             self.controller_reset();
             self.diag
                 .info(now, self.inst.name(), "controller reset (USBCMD.RST)");
+            if self.faults.in_reset {
+                self.cmd |= CMD_RST;
+                self.struck.in_reset += 1;
+                let t = "injected: the controller reset does not end";
+                self.diag.info(now, self.inst.name(), t);
+            }
             return;
         }
         let was = self.cmd & CMD_RS != 0;

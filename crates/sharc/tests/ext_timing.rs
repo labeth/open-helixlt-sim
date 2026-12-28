@@ -169,6 +169,32 @@ fn port_held_by_dma() {
     let _ = s;
 }
 
+// TRLC-LINKS: REQ-SIM-009, REQ-SIM-010
+#[test]
+fn undefined_opcode_pays_its_external_fetch() {
+    // reported and treated as a NOP: its fetch takes the time of a NOP's, and none of it is
+    // charged to the next instruction
+    let cycles = |word: u64| {
+        let mut s = machine(&[]);
+        s.side.ext = Some(Box::new(Ddr2X16::default()));
+        for (k, w) in [word, 0].into_iter().enumerate() {
+            for n in 0..3u32 {
+                let a = 3 * (EXT + k as u32) + n;
+                let e = s.side.ext.as_mut().unwrap();
+                e.write(a, Width::W16, (w >> (16 * n)) & 0xFFFF);
+            }
+        }
+        s.core.pc = EXT;
+        let mut bus = Ddr2Bus::default();
+        [s.step(&mut bus).unwrap(), s.step(&mut bus).unwrap()]
+    };
+    let undefined = (0..0x1_0000u64)
+        .map(|k| k << 32)
+        .find(|&w| sharc_isa::decode(w, sharc_isa::Space::Isa).is_err())
+        .unwrap();
+    assert_eq!(cycles(undefined), cycles(0));
+}
+
 // TRLC-LINKS: REQ-SIM-010
 #[test]
 fn waits_of_one_instruction_add_up() {

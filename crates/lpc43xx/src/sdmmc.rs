@@ -244,12 +244,14 @@ impl Sdmmc {
     }
 
     // TRLC-LINKS: REQ-SIM-008
+    /// IDSTS (Table 383). The summaries NIS and AIS follow the bits that IDINTEN unmasks only.
     fn idsts_value(&self) -> u32 {
         let mut v = self.idsts & 0x37;
-        if v & (TI | RI) != 0 {
+        let unmasked = v & self.idinten;
+        if unmasked & (TI | RI) != 0 {
             v |= 1 << 8;
         }
-        if v & (FBE | DU | CES) != 0 {
+        if unmasked & (FBE | DU | CES) != 0 {
             v |= 1 << 9;
         }
         v
@@ -450,7 +452,7 @@ impl Sdmmc {
         match op.phase {
             CmdPhase::Send { .. } => {
                 let res = match card {
-                    Some(c) if self.card_present && self.rst_n & 1 != 0 => {
+                    Some(c) if self.card_present && self.rst_n & self.pwren & 1 != 0 => {
                         c.command(t, op.index, op.arg)
                     }
                     _ => SdCmdResult::none(),
@@ -683,7 +685,7 @@ impl Sdmmc {
         &mut self,
         t: Ps,
         mut d: DataOp,
-        card: Option<&mut (dyn SdCard + 'c)>,
+        mut card: Option<&mut (dyn SdCard + 'c)>,
     ) -> Result<DataOp, Option<DataOp>> {
         if !d.buf.is_empty() {
             return Ok(d);
@@ -693,7 +695,8 @@ impl Sdmmc {
             self.end_data(t, d, None);
             return Err(None);
         }
-        let Some((buf, r)) = card_read(t, &mut d, card) else {
+        let lines_fit = self.lines_fit(t, card.as_deref());
+        let Some((mut buf, r)) = card_read(t, &mut d, card.as_deref_mut()) else {
             let starts = d.next_at.saturating_sub(self.block_ps(d.blk));
             if starts > self.read_deadline(&d) {
                 d = self.give_up_read(t, d);
@@ -702,7 +705,13 @@ impl Sdmmc {
         };
         match r {
             Err(SdDataError::Timeout) => return Err(Some(self.give_up_read(t, d))),
-            r => d.bad_crc = r.is_err(),
+            r => d.bad_crc = r.is_err() || !lines_fit,
+        }
+        if !lines_fit {
+            if let Some(c) = card.filter(|_| r.is_ok()) {
+                c.block_lost(t, None);
+            }
+            buf.iter_mut().for_each(|b| *b = !*b);
         }
         if self.idmac_on() {
             self.block_crc(&mut d);
@@ -711,6 +720,19 @@ impl Sdmmc {
         d.done += d.blk;
         d.buf = buf;
         Ok(d)
+    }
+
+    // TRLC-LINKS: REQ-SIM-008
+    /// CTYPE has the number of data lines the card uses. If not, the CRC of every block is
+    /// wrong, in both directions.
+    fn lines_fit<'c>(&self, t: Ps, card: Option<&(dyn SdCard + 'c)>) -> bool {
+        let (own, card) = (self.width(), card.and_then(SdCard::data_lines));
+        let fit = card.is_none_or(|n| n == own);
+        if !fit {
+            let what = "data with another bus width in CTYPE than the card's";
+            self.diag.misuse(t, "SDMMC", what);
+        }
+        fit
     }
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-011
@@ -836,7 +858,12 @@ impl Sdmmc {
     ) -> Option<DataOp> {
         let block = std::mem::take(&mut d.buf);
         let clk = self.clk_ps().unwrap_or(1);
+        let lines_fit = self.lines_fit(t, card.as_deref());
         let res = match card {
+            Some(c) if !d.refused && !lines_fit => {
+                c.block_lost(t, Some(&block));
+                Err(SdDataError::Crc)
+            }
             Some(c) if !d.refused => c.write_data(t, &block),
             _ => Err(SdDataError::Crc),
         };
@@ -1343,6 +1370,9 @@ mod tests {
         nac: Ps,
         blocks: usize,
         commands: Vec<(u8, Ps)>,
+        lines: Option<u32>,
+        /// Blocks lost on the bus: sent by the controller (true) or by the card.
+        lost: Vec<bool>,
     }
     impl Card {
         fn block(&mut self) -> Result<(), SdDataError> {
@@ -1370,6 +1400,12 @@ mod tests {
         }
         fn read_access_ps(&self) -> Ps {
             self.nac
+        }
+        fn data_lines(&self) -> Option<u32> {
+            self.lines
+        }
+        fn block_lost(&mut self, _at: Ps, data: Option<&[u8]>) {
+            self.lost.push(data.is_some());
         }
         fn read_data(&mut self, _at: Ps, buf: &mut [u8]) -> Result<(), SdDataError> {
             let o = self.rd as usize;
@@ -1404,6 +1440,8 @@ mod tests {
             nac: 0,
             blocks: 0,
             commands: vec![],
+            lines: None,
+            lost: vec![],
         };
         (h, card, FlatMem::new(0x2000_0000, 0x4000))
     }
@@ -1643,6 +1681,52 @@ mod tests {
         }
     }
 
+    /// A single read over the IDMAC whose block does not come (UM10503 Tables 359, 371, 373 and 383,
+    /// §21.7.4.5): what every status register shows. The host does not starve the controller, so HTO
+    /// is not among it. The summary bit of IDSTS and the IDMAC's interrupt need IDINTEN.
+    // TRLC-LINKS: REQ-SIM-008, REQ-SIM-011
+    #[test]
+    fn what_the_registers_show_after_a_read_time_out() {
+        for (idinten, idsts) in [(0, CES), (1 << 5, CES | 1 << 9), (1 << 9, CES)] {
+            let (mut h, mut c, mut m) = host();
+            (c.bad, c.shows) = (Some(0), SdDataError::Timeout);
+            let desc = [1 << 31 | 1 << 4 | 1 << 3 | 1 << 2, 512, 0x2000_1000, 0];
+            for (n, w) in (0..).zip(desc) {
+                m.write_u32(0x2000_0000 + 4 * n, w).unwrap();
+            }
+            let a = Access::m4(0);
+            h.write(&a, (0x024, 4), 0);
+            h.write(&a, (0x000, 4), 1 << 25 | 1 << 4);
+            h.write(&a, (0x080, 4), 1 << 7);
+            h.write(&a, (0x088, 4), 0x2000_0000);
+            h.write(&a, (0x090, 4), idinten);
+            h.write(&a, (0x014, 4), 5_000 << 8 | 0x40);
+            h.write(&a, (0x020, 4), 512);
+            h.write(&a, (0x02C, 4), 1 << 31 | 1 << 13 | 1 << 9 | 1 << 6 | 17);
+            let mut at = |t: Ps| {
+                run(&mut h, (&mut c, &mut m), t);
+                let mut r = |off| h.read(&Access::m4(t), off, 4);
+                // RINTSTS, IDSTS, STATUS (FIFO count, data FSM), TCBCNT, TBBCNT
+                let s = r(0x048);
+                (
+                    (r(0x044), r(0x08C)),
+                    (s >> 17, s >> 10 & 1),
+                    (r(0x05C), r(0x060)),
+                )
+            };
+            assert_eq!(at(49_000_000), ((CDONE, 0), (0, 1), (0, 0)));
+            assert_eq!(
+                at(52_000_000),
+                ((CDONE | DTO | DRTO, idsts), (0, 0), (0, 0))
+            );
+            assert!(!h.irq(), "neither summary with its cause is enabled");
+            h.write(&a, (0x090, 4), 1 << 9 | 1 << 5);
+            assert!(h.irq(), "the IDMAC's own interrupt");
+            // the descriptor stays with the IDMAC
+            assert_eq!(m.read_u32(0x2000_0000).unwrap() >> 31, 1);
+        }
+    }
+
     /// The CRC of a block follows its data: no error shows while words are still to be read.
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-118
     #[test]
@@ -1662,6 +1746,50 @@ mod tests {
             run(&mut h, (&mut c, &mut m), t);
         }
         assert_eq!(h.read(&a, 0x044, 4) & (DCRC | DTO), DCRC | DTO);
+    }
+
+    /// PWREN (UM10503 Table 355) is the switch of the card's power: without it no command is
+    /// answered. Data on another number of lines than the card's fails in both directions.
+    // TRLC-LINKS: REQ-SIM-008, REQ-SIM-018
+    #[test]
+    fn the_card_needs_power_and_the_same_width() {
+        let start = (1 << 31) | (1 << 6);
+        let a = Access::m4(0);
+        for (pwren, seen) in [(0, RTO), (1, 0)] {
+            let (mut h, mut c, mut m) = host();
+            h.diag.set_strict(false);
+            h.write(&a, (0x004, 4), pwren);
+            h.write(&a, (0x02C, 4), start | 13);
+            run(&mut h, (&mut c, &mut m), 1 << 40);
+            assert_eq!(h.read(&a, 0x044, 4) & RTO, seen);
+            assert_eq!(c.commands.len(), pwren as usize);
+        }
+        for (lines, ctype) in [(1, 0), (4, 1), (8, 1 << 16)] {
+            for card in [1, 4, 8] {
+                let (mut h, mut c, mut m) = host();
+                h.diag.set_strict(false);
+                c.lines = Some(card);
+                h.write(&a, (0x018, 4), ctype);
+                h.write(&a, (0x020, 4), 64);
+                h.write(&a, (0x01C, 4), 64);
+                h.write(&a, (0x02C, 4), start | (1 << 9) | 17);
+                run(&mut h, (&mut c, &mut m), 1 << 40);
+                let word = h.read(&a, 0x100, 4).to_le_bytes();
+                for _ in 1..16 {
+                    h.read(&a, 0x100, 4);
+                }
+                run(&mut h, (&mut c, &mut m), 1 << 41);
+                let bad = h.read(&a, 0x044, 4) & DCRC != 0;
+                assert_eq!((bad, word == c.data[..4]), (card != lines, card == lines));
+                h.write(&a, (0x044, 4), u32::MAX);
+                pio_write(&mut h, (&mut c, &mut m), 2);
+                let bad = h.read(&a, 0x044, 4) & DCRC != 0;
+                let stored = if card == lines { 2 } else { 0 };
+                assert_eq!((bad, c.writes.len()), (card != lines, stored));
+                let lost: &[bool] = if bad { &[false, true] } else { &[] };
+                assert_eq!(c.lost, lost);
+            }
+        }
     }
 
     /// Table 365 bit 13: the command waits for the data; without the bit it goes out at once, as a

@@ -189,6 +189,7 @@ fn devlist_import_control_bulk_unlink_and_replay() {
         dev.config, 1,
         "server configured the device like the usbip-host stub"
     );
+    assert_eq!(e.session_closed(), None);
     with_client((&mut e, &mut dev), t, move || session(addr));
     assert!(e.applied > 5);
 
@@ -201,6 +202,68 @@ fn devlist_import_control_bulk_unlink_and_replay() {
     // The replay's first reply is the device descriptor's RET_SUBMIT.
     let r = proto::read_ret(&mut &a[..], |_| true).unwrap();
     assert_eq!(r.data, testdev::device_descriptor(), "first reply {r:?}");
+}
+
+// TRLC-LINKS: REQ-SIM-023, REQ-SIM-060
+/// The end of a session has the time of the log, live and in a replay; a client that comes
+/// opens the next session, and a late close of the one before does not end it.
+#[test]
+fn a_session_ends_with_the_close_of_its_client() {
+    let mut e = Exporter::bind("127.0.0.1:0", ExportConfig::default()).unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    e.set_log(Box::new(SharedLog(log.clone()))).unwrap();
+    let addr = e.local_addr().unwrap();
+    let mut dev = ModelDevice::new();
+    let mut t = export(&mut e, &mut dev);
+    let c = within_30_s("the import", move || Client::import(addr, "1-1")).unwrap();
+    let mut wait = |e: &mut Exporter, n| {
+        for _ in 0..30_000 {
+            e.advance(t, &mut dev);
+            t += SLOT_PS;
+            if e.applied >= n {
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("no input came");
+    };
+    wait(&mut e, 1);
+    assert_eq!(e.session_closed(), None, "open");
+    drop(c);
+    wait(&mut e, 2);
+    let closed = e.session_closed().expect("closed");
+
+    let rec = log.lock().unwrap().clone();
+    let mut r = Exporter::replay(&rec, ExportConfig::default()).unwrap();
+    let mut d = ModelDevice::new();
+    let mut now = 0;
+    while !r.replay_done() {
+        now = r.next_event().unwrap().max(now);
+        assert_eq!(r.session_closed(), None);
+        r.advance(now, &mut d);
+    }
+    assert_eq!(r.session_closed(), Some(closed));
+
+    let mut rec = usbip::server::LOG_MAGIC.to_vec();
+    let mut record = |at: Ps, kind: u8, conn: u64| {
+        rec.extend(at.to_le_bytes());
+        rec.push(kind);
+        rec.extend(conn.to_le_bytes());
+        rec.extend(0u32.to_le_bytes());
+    };
+    let inputs = [(10, 1, 7), (20, 3, 7), (30, 1, 8), (40, 3, 7), (50, 3, 8)];
+    for (at, kind, conn) in inputs {
+        record(at * SLOT_PS, kind, conn);
+    }
+    let mut r = Exporter::replay(&rec, ExportConfig::default()).unwrap();
+    let mut seen = Vec::new();
+    for k in 0..60 {
+        r.advance(k * SLOT_PS, &mut d);
+        if seen.last() != Some(&r.session_closed()) {
+            seen.push(r.session_closed());
+        }
+    }
+    assert_eq!(seen, [None, Some(20 * SLOT_PS), None, Some(50 * SLOT_PS)]);
 }
 
 // TRLC-LINKS: REQ-SIM-060

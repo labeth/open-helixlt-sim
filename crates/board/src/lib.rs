@@ -23,4 +23,5 @@ pub mod panel_parts;
 pub mod parts;
 pub mod script;
 pub mod storage;
+pub mod tracked;
 pub mod wiring;

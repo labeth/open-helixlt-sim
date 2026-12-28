@@ -44,7 +44,8 @@ equals the run from the full image (responses, trace, write log byte for byte, o
 Verdict (`verdict.rs`, docs/user-guide.md §8b): `--verdict RULES` classifies a boot from generic
 observations (host addresses executed: first time, more than N times, over a span; lockup,
 HardFault, time in a fault handler; USB attach and configuration, also as deadlines; a
-simulated-time budget), maps them to milestones and decisions, stops the run once the decision
+simulated-time budget; an address or a USB event also only `since` or `before` a milestone in the
+present start of the chip, and a recovery judged by that start alone, `this-start`), maps them to milestones and decisions, stops the run once the decision
 is final and ends it with one line `verdict: recovered|bricked|undecided reason="..." at=S
 milestones=...` and exit status 0/10/11. Addresses are watched through a counting bit of the
 Armv7-M core's hook map (`Cpu::add_pc_count`): executions are noted with their cycle and the

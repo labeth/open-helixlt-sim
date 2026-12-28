@@ -678,6 +678,12 @@ impl Lpc40xx {
     }
 
     // TRLC-LINKS: REQ-SIM-014, REQ-SIM-031
+    /// [`Lpc40xx::take_core_events`] would return something.
+    pub fn has_core_events(&self) -> bool {
+        !self.core_events.is_empty()
+    }
+
+    // TRLC-LINKS: REQ-SIM-014, REQ-SIM-031
     pub fn take_core_events(&mut self) -> Vec<CoreEvent> {
         std::mem::take(&mut self.core_events)
     }

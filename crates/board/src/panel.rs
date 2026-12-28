@@ -9,6 +9,7 @@ use crate::core::{
 };
 use crate::cosim::{Chip, ChipCounters, Drive, Io, Port, PortKind, Signal, SignalIn};
 use crate::panel_parts::PanelParts;
+use crate::tracked::Tracked;
 use lpc40xx::{CoreEvent, Lpc40xx, WireFrame};
 use sim_core::clock::Clock;
 use sim_core::Ps;
@@ -42,9 +43,9 @@ pub const IAP_ENTRY: u32 = 0x1FFF_1FF0;
 #[cfg_attr(feature = "snapshot", serde(bound = ""))]
 // TRLC-LINKS: REQ-SIM-017
 pub struct PanelChip<C: ArmCore> {
-    pub mcu: Lpc40xx,
+    pub mcu: Tracked<Lpc40xx>,
     /// Switches, encoders, touch controller and LED multiplexer (spec 06 §5, §6).
-    pub parts: PanelParts,
+    pub parts: Tracked<PanelParts>,
     pub core: C,
     now: Ps,
     /// Core held (RESET low or ROM ISP running instead of user code).
@@ -65,11 +66,14 @@ pub struct PanelChip<C: ArmCore> {
     /// The core's clock grid (`CoreGrid`): its time does not depend on the board's slices.
     #[cfg_attr(feature = "snapshot", serde(default))]
     grid: crate::core::CoreGrid,
+    /// The MCU rests ([`PanelChip::mcu_rests`]) and its time is behind `now`.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    behind: bool,
 }
 
 struct PanelBus<'a> {
-    mcu: &'a mut Lpc40xx,
-    parts: &'a mut PanelParts,
+    mcu: &'a mut Tracked<Lpc40xx>,
+    parts: &'a mut Tracked<PanelParts>,
     now: Ps,
     base_cycle: u64,
     /// The core's clock grid offset (`CoreGrid::offset`), None outside a board slice.
@@ -120,7 +124,7 @@ impl Bus for PanelBus<'_> {
         self.touched = true;
         let r = self
             .mcu
-            .read(&mut *self.parts, (t, self.pc), (addr, size_bytes(size)))
+            .read(&mut **self.parts, (t, self.pc), (addr, size_bytes(size)))
             .map_err(|_| BusFault);
         if attr.kind == Kind::Data && addr >= 0x4000_0000 {
             // A read can clear a flag (UART RBR, IIR) and so an interrupt line.
@@ -136,7 +140,7 @@ impl Bus for PanelBus<'_> {
         let r = self
             .mcu
             .write(
-                &mut *self.parts,
+                &mut **self.parts,
                 (t, self.pc),
                 (addr, size_bytes(size), value),
             )
@@ -158,7 +162,7 @@ impl Bus for PanelBus<'_> {
         // Flash (read-only: a store keeps the slow path and its diagnostic), local SRAM and
         // peripheral SRAM, all zero wait in the lpc40xx model.
         use lpc40xx::flash::{PSRAM_BASE, SRAM_BASE};
-        let m = &mut self.mcu.mem;
+        let m = &mut self.mcu.quietly().mem;
         let (base, buf, writable) = if (addr as usize) < m.flash.len() {
             (0, &mut m.flash, false)
         } else if addr >= SRAM_BASE && ((addr - SRAM_BASE) as usize) < m.sram.len() {
@@ -186,8 +190,8 @@ impl<C: ArmCore> PanelChip<C> {
         core.set_poll_detect(true);
         let hz = mcu.cclk_hz().max(1);
         PanelChip {
-            mcu,
-            parts: PanelParts::default(),
+            mcu: Tracked::new(mcu),
+            parts: Tracked::default(),
             core,
             now: 0,
             held: true,
@@ -201,7 +205,35 @@ impl<C: ArmCore> PanelChip<C> {
             poll_ff: true,
             polls_skipped: 0,
             grid: Default::default(),
+            behind: false,
         }
+    }
+
+    // TRLC-LINKS: REQ-SIM-021
+    /// The MCU has nothing to do however long it takes, as in reset: no core runs, no event is
+    /// to come. (The ISP handler of the boot ROM looks at its UART in every step.)
+    fn mcu_rests(&self, mcu_next: Option<Ps>) -> bool {
+        mcu_next.is_none() && !self.executing() && self.mcu.mode != lpc40xx::Mode::Isp
+    }
+
+    // TRLC-LINKS: REQ-SIM-021
+    /// Bring an MCU that rested to the chip's time, before anything happens to it.
+    fn catch_up(&mut self) {
+        if std::mem::take(&mut self.behind) {
+            self.mcu.advance(&mut *self.parts, self.now);
+        }
+    }
+
+    // TRLC-LINKS: REQ-SIM-020, REQ-SIM-021
+    /// The chip as it is saved: with the MCU at the chip's time.
+    #[cfg(feature = "snapshot")]
+    fn caught_up(&self) -> std::borrow::Cow<'_, Self> {
+        if !self.behind {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut c = self.clone();
+        c.catch_up();
+        std::borrow::Cow::Owned(c)
     }
 
     // TRLC-LINKS: REQ-SIM-014, REQ-SIM-031
@@ -273,8 +305,17 @@ impl<C: ArmCore> PanelChip<C> {
     // TRLC-LINKS: REQ-SIM-017
     /// Levels the panel parts drive (switches, encoders, touch CHANGE) onto the MCU pads.
     fn apply_parts(&mut self) {
-        for (at, port, pin, lvl) in self.parts.advance(self.now) {
-            self.mcu.set_input(&mut self.parts, at, (port, pin, lvl));
+        // unchanged since the last time, with nothing due: they drive what they drove
+        if self.parts.settled() && self.parts.next_event().is_none_or(|t| t > self.now) {
+            return;
+        }
+        let changes = self.parts.advance(self.now);
+        self.parts.settle();
+        if !changes.is_empty() {
+            self.catch_up();
+        }
+        for (at, port, pin, lvl) in changes {
+            self.mcu.set_input(&mut *self.parts, at, (port, pin, lvl));
         }
     }
 
@@ -347,14 +388,14 @@ impl<C: ArmCore> PanelChip<C> {
             // Only a pull on the net: the pad's own pull decides.
             (PortKind::Pin, Signal::Weak(_)) => {
                 self.mcu
-                    .set_input(&mut self.parts, at, (pin.0, pin.1, None))
+                    .set_input(&mut *self.parts, at, (pin.0, pin.1, None))
             }
             (PortKind::Pin, Signal::Level(l)) => {
-                self.mcu.set_input(&mut self.parts, at, (pin.0, pin.1, *l))
+                self.mcu.set_input(&mut *self.parts, at, (pin.0, pin.1, *l))
             }
             (PortKind::Uart, Signal::Uart(c)) => {
                 let f = WireFrame::from_uart_char(c);
-                self.mcu.uart_rx(&mut self.parts, port.index as usize, f);
+                self.mcu.uart_rx(&mut *self.parts, port.index as usize, f);
             }
             _ => {}
         }
@@ -373,7 +414,7 @@ impl<C: ArmCore> PanelChip<C> {
         // access or event. (`mcu_next`: the MCU's next event, unchanged since the caller
         // asked.)
         if mcu_next.is_none_or(|e| e <= t) {
-            self.mcu.advance(&mut self.parts, t);
+            self.mcu.advance(&mut *self.parts, t);
         }
         self.now = t;
     }
@@ -419,7 +460,7 @@ impl<C: ArmCore> PanelChip<C> {
         // Like `idle_until`: an MCU the core did not access, with its next event still ahead,
         // has nothing to do; it catches up at its next access, input or event.
         if touched || changed || mcu_next.is_none_or(|e| e <= self.now) {
-            self.mcu.advance(&mut self.parts, self.now);
+            self.mcu.advance(&mut *self.parts, self.now);
         }
     }
 
@@ -509,19 +550,32 @@ impl<C: ArmCore> Chip for PanelChip<C> {
     // TRLC-LINKS: REQ-SIM-021
     fn run(&mut self, until: Ps, io: &mut Io<'_>) {
         while self.now < until {
-            self.handle_core_events();
+            if !self.mcu.settled() {
+                self.handle_core_events();
+            }
             self.apply_parts();
             let mcu_next = self.mcu.next_event();
+            let rests = self.mcu_rests(mcu_next);
+            if !rests {
+                self.catch_up();
+            }
             let lim = earliest(mcu_next, self.parts.next_event())
                 .map_or(until, |t| t.clamp(self.now, until));
             let target = if lim > self.now { lim } else { until };
             if self.executing() {
                 self.run_core((target, until), mcu_next);
+            } else if rests {
+                (self.now, self.behind) = (target, true);
             } else {
                 self.idle_until(target, mcu_next);
             }
-            self.sync_irqs();
-            self.emit(io);
+            if !self.mcu.settled() {
+                self.sync_irqs();
+                self.emit(io);
+                if !self.mcu.has_core_events() {
+                    self.mcu.settle();
+                }
+            }
         }
         self.instructions = self.core.instructions();
     }
@@ -544,6 +598,7 @@ impl<C: ArmCore> Chip for PanelChip<C> {
 
     // TRLC-LINKS: REQ-SIM-017
     fn input(&mut self, SignalIn { at, port, sig }: SignalIn<'_>, io: &mut Io<'_>) {
+        self.catch_up();
         if port == RESET_PORT {
             self.reset_input(at, sig);
         } else {
@@ -581,7 +636,12 @@ impl<C: ArmCore> Chip for PanelChip<C> {
     // TRLC-LINKS: REQ-SIM-020
     #[cfg(feature = "snapshot")]
     fn save(&self) -> Result<Vec<u8>, String> {
-        crate::cosim::save_state(self)
+        crate::cosim::save_state(&*self.caught_up())
+    }
+    // TRLC-LINKS: REQ-SIM-020
+    #[cfg(feature = "snapshot")]
+    fn save_text(&self) -> Result<String, String> {
+        crate::cosim::state_text(Chip::name(self), &*self.caught_up())
     }
     // TRLC-LINKS: REQ-SIM-020
     #[cfg(feature = "snapshot")]
@@ -641,8 +701,8 @@ pub mod debug {
     use crate::core::Armv7mCore;
 
     struct DebugBus<'a> {
-        mcu: &'a mut Lpc40xx,
-        parts: &'a mut PanelParts,
+        mcu: &'a mut Tracked<Lpc40xx>,
+        parts: &'a mut Tracked<PanelParts>,
         now: Ps,
     }
     impl Bus for DebugBus<'_> {
@@ -653,7 +713,7 @@ pub mod debug {
                 return Err(BusFault);
             }
             self.mcu
-                .read(&mut *self.parts, (self.now, 0), (addr, n))
+                .read(&mut **self.parts, (self.now, 0), (addr, n))
                 .map_err(|_| BusFault)
         }
         // TRLC-LINKS: REQ-SIM-043, REQ-SIM-044
@@ -664,7 +724,7 @@ pub mod debug {
             }
             self.mcu
                 .write(
-                    &mut *self.parts,
+                    &mut **self.parts,
                     (self.now, 0),
                     (addr, size_bytes(size), value),
                 )

@@ -269,6 +269,7 @@ pub(crate) enum Ev {
     Pwm(u8),
     Pdap,
     Dir,
+    SrcMute(u8),
 }
 
 /// The peripheral side of one ADSP-2146x.
@@ -692,7 +693,9 @@ impl Adsp2146x {
                 self.timing_event(ev, link)
             }
             Ev::EpDma(_) | Ev::Mtm | Ev::Lp(_) | Ev::Acc | Ev::Fft => self.dma_event(ev, link),
-            Ev::Sport(_) | Ev::Idp(_) | Ev::Dit | Ev::Pdap | Ev::Dir => self.audio_event(ev, link),
+            Ev::Sport(_) | Ev::Idp(_) | Ev::Dit | Ev::Pdap | Ev::Dir | Ev::SrcMute(_) => {
+                self.audio_event(ev, link)
+            }
         }
     }
 
@@ -736,7 +739,7 @@ impl Adsp2146x {
     }
 
     // TRLC-LINKS: REQ-SIM-008
-    /// SPORT, IDP/PDAP and S/PDIF events.
+    /// SPORT, IDP/PDAP, S/PDIF and ASRC events.
     fn audio_event(&mut self, ev: Ev, link: &mut dyn CoreLink) {
         match ev {
             Ev::Sport(n) => self.sport_event(n as usize, link),
@@ -744,6 +747,7 @@ impl Adsp2146x {
             Ev::Dit => self.dit_frame(link),
             Ev::Pdap => self.pdap_edge(link),
             Ev::Dir => self.dir_event(link),
+            Ev::SrcMute(k) => self.src_mute_event(k as usize, link),
             _ => unreachable!("not an audio event: {ev:?}"),
         }
     }

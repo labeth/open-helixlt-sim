@@ -601,7 +601,7 @@ impl HelixBoard {
                 self.note_injection(a, r)
             }
             Host(h) => {
-                let r = self.host_action(*h);
+                let r = self.host_action(h.clone());
                 self.note_injection(a, r)
             }
             Pedal { channel, position } => self.pedal(*channel, *position),
@@ -664,6 +664,7 @@ impl HelixBoard {
                 Ok(())
             }
             A::DisableEndpoint(ep) => h.disable_usb_endpoint(ep),
+            A::Loader(l) => h.set_next_loader(*l),
         }
     }
 

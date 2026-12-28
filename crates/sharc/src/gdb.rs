@@ -317,6 +317,7 @@ impl<S: Read + Write> GdbStub<S> {
     // TRLC-LINKS: REQ-SIM-043
     /// Handle one packet; `None` ends the session.
     pub fn handle(&mut self, p: &str, sim: &mut Sharc, bus: &mut dyn SharcBus) -> Option<String> {
+        sim.software_breakpoints = true;
         match p.as_bytes().first().copied().unwrap_or(0) {
             b'k' => None,
             b'D' => {

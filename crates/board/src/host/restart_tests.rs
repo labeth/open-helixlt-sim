@@ -3,10 +3,13 @@
 //! core models.
 
 use super::restart::{CoreFault, ScriptedReset};
+use super::trace::CardTrace;
 use super::*;
 use crate::core::Armv7mCore;
 use crate::cosim::{Board, ChipId};
-use crate::hostmodel::{LoaderModel, Loses, Overwrite, ResetModel};
+use crate::hostmodel::{
+    peripheral_range, BadAccess, LoaderModel, Loses, Overwrite, ResetModel, Usb0Faults,
+};
 use crate::image::Segment;
 use crate::package::Record;
 use lpc43xx::clocks::ExtClocks;
@@ -474,6 +477,249 @@ fn the_watchdog_ends_every_hang() {
     }
 }
 
+/// Registers of USB0.
+const USBCMD: u32 = 0x4000_6140;
+const ENDPTPRIME: u32 = 0x4000_61B0;
+/// All of them, for `--bad-access`.
+const USB0: &str = "0x40006000+0x1000";
+
+/// Restarts, and accesses that go wrong.
+fn bad(what: &[&str]) -> HostModel {
+    HostModel {
+        bad_accesses: what.iter().map(|w| BadAccess::parse(w).unwrap()).collect(),
+        ..restarting("", "")
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-007, REQ-SIM-030, REQ-SIM-038, REQ-SIM-118
+/// A USB0 that does not answer: a read and a write hang the core, the clock's status still says
+/// that it runs, the watchdog goes on, and the fault is there after the reset too, unless it
+/// ends with it.
+#[test]
+fn an_access_to_a_dead_block_never_ends() {
+    const STAT: u32 = 0x1000_8208;
+    let clock = 0x4005_1004 + lpc43xx::clocks::branch::M4_USB0.off as u32;
+    let touch = |write: bool| {
+        let p = program()
+            .start(2)
+            .watchdog()
+            .load(clock)
+            .lit(0, STAT)
+            .raw(&[0x6001]);
+        let p = if write {
+            p.store(USBCMD, 0)
+        } else {
+            p.load(USBCMD)
+        };
+        p.store(NEVER, 1).hang()
+    };
+    for write in [false, true] {
+        for (keys, hangs, never) in [("", 2, 0), (",until=reset", 1, 1)] {
+            let mut r = Rig::new(touch(write), bad(&[&format!("{USB0}=hang{keys}")]));
+            assert_eq!(r.h().outcomes()[0].struck, 0);
+            r.run(20);
+            let seen = (r.has("bad access 0: m4 pc=0x100"), r.word(NEVER));
+            assert_eq!(seen, (hangs, never), "{keys} {:?}", r.events());
+            assert_eq!(r.has("addr=0x40006140 nth=1: the core hangs"), 1);
+            assert_eq!((r.word(COUNT), r.word(STAT) & 1), (3, 1), "{keys}");
+            assert_eq!((r.word(FAULTED), r.h().outcomes()[0].struck), (0, 1));
+        }
+    }
+    let mut r = Rig::new(touch(true), restarting("", ""));
+    r.run(20);
+    assert_eq!(
+        (r.has("bad access"), r.word(NEVER)),
+        (0, 1),
+        "not without it"
+    );
+}
+
+// TRLC-LINKS: REQ-SIM-007, REQ-SIM-021, REQ-SIM-030
+/// From a time on, or at one access of many: a core that polls a register stops at the right
+/// access, with and without the fast-forward of polls. A reset before the time does not end the
+/// fault.
+#[test]
+fn a_block_dies_at_a_time_or_an_access() {
+    let polls = || {
+        program()
+            .start(1)
+            .lit(0, ENDPTPRIME)
+            .lit(2, SDRAM.0)
+            .raw(&[0x6803, 0x3101, 0x6011, 0xE7FB]) // 1: ldr r3,[r0]; adds r1,#1; str r1,[r2]; b 1b
+    };
+    for ff in [false, true] {
+        let run = |keys: &str| {
+            let mut r = Rig::new(polls(), bad(&[&format!("{USB0}={keys}")]));
+            r.h().poll_ff = ff;
+            r.run(1);
+            r
+        };
+        let mut r = run("hang,from=3ms,until=reset");
+        r.h().scripted_reset(ScriptedReset::Pin).unwrap();
+        r.h().mem.write_bytes(COUNT, &[0; 4]);
+        r.run(1);
+        assert_eq!(r.has("bad access"), 0);
+        r.run(5);
+        let e = r.h().log.events.iter();
+        let at = e.filter(|e| e.1.contains("bad access")).map(|e| e.0).next();
+        let late = at.expect("the core hangs") - 3 * PS_PER_MS;
+        assert!(late < PS_PER_MS / 1000, "{ff} {late}");
+
+        let mut r = run("hang,nth=700");
+        assert_eq!(r.has("nth=700: the core hangs"), 1, "{:?}", r.events());
+        // r1 held the program's own value before the loop
+        let mut one = run("hang,nth=1");
+        let first = one.h().m4.cpu.reg(1);
+        assert_eq!(r.h().m4.cpu.reg(1) - first, 699, "{ff}");
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-005, REQ-SIM-007, REQ-SIM-030
+/// A bus error: a read, and a write without the write buffer, are precise; BFHFNMIGN with
+/// FAULTMASK, as code sets them that probes an address, leaves them in CFSR and BFAR only. `nth`
+/// takes one of several accesses, and those of two options that fit are both counted.
+#[test]
+fn an_access_gets_a_bus_error() {
+    const PIN: u32 = 0x400F_6000;
+    let scan = |probe: bool| {
+        let p = program();
+        let p = if probe {
+            p.store(0xE000_E008, 2) // ACTLR.DISDEFWBUF
+                .store(0xE000_ED14, 1 << 8 | 1 << 9)
+                .raw(&[0xB671]) // cpsid f
+        } else {
+            p
+        };
+        p.load(PIN)
+            .load(PIN + 4)
+            .store(PIN + 8, 0)
+            .load(0xE000_ED28) // CFSR
+            .lit(0, MODS)
+            .raw(&[0x6001])
+            .load(0xE000_ED38) // BFAR
+            .lit(0, MODS + 4)
+            .raw(&[0x6001])
+            .store(NEVER, 1)
+            .hang()
+    };
+    let all = format!("{PIN:#x}+0x100=fault,nth=");
+    for (nth, how) in [(1, "read"), (2, "read"), (3, "write")] {
+        let addr = PIN + 4 * (nth - 1);
+        let hit = format!("{how} addr={addr:#010x} nth={nth}: bus fault");
+        let mut r = Rig::new(scan(true), bad(&[&format!("{all}{nth}")]));
+        r.run(3);
+        assert_eq!((r.word(NEVER), r.word(FAULTED)), (1, 0), "{hit}");
+        assert_eq!((r.word(MODS), r.word(MODS + 4)), (0x8200, addr), "{hit}");
+        assert_eq!((r.has(&hit), r.has("bad access")), (1, 1));
+        let mut r = Rig::new(scan(false), bad(&[&format!("{all}{nth}")]));
+        r.run(3);
+        assert_eq!(r.word(FAULTED), 1, "{hit}");
+    }
+    let two = [format!("{all}3"), format!("{:#x}=fault,core=m4", PIN + 4)];
+    let mut r = Rig::new(scan(true), bad(&two.each_ref().map(|s| s.as_str())));
+    r.run(3);
+    let seen = ["access 1: m4", "access 0: m4", "nth=3"].map(|t| r.has(t));
+    assert_eq!(seen, [1, 1, 1], "{:?}", r.events());
+}
+
+// TRLC-LINKS: REQ-SIM-007, REQ-SIM-030
+/// Each core hangs at its own access: the M0 does, the M4 goes on and can hold it in reset and
+/// start it again; then the M0 hangs again. With `core=m4` it does not.
+#[test]
+fn a_dead_block_stops_only_the_core_that_asks() {
+    let run = |keys: &str| {
+        let m0 = Asm::default().load(USBCMD).store(NEVER, 1).hang();
+        let mut img = program()
+            .store(0x4004_3404, 0x2000_0000) // M0APPMEMMAP
+            .store(0x4005_3104, 0) // release
+            .lit(0, COUNT)
+            .raw(&[0x6801, 0x3101, 0x6001, 0xE7FB]) // 1: ldr; adds #1; str; b 1b
+            .image(0x1000_0000);
+        img.segments.extend(m0.image(0x2000_0000).segments);
+        let mut h = bare();
+        h.set_model(bad(&[&format!("{USB0}=hang{keys}")]), Some(img));
+        h.start_by_loader();
+        let mut r = Rig::of(h);
+        r.run(3);
+        r
+    };
+    let mut r = run("");
+    let hangs = "bad access 0: m0 pc=0x200000";
+    assert_eq!((r.has(hangs), r.has("access 0: m4")), (1, 0));
+    let n = r.word(COUNT);
+    for hold in [1 << 24, 0] {
+        let now = r.b.now();
+        r.h().loader_write(now, (0x4005_3104, hold, 0));
+        r.run(1);
+    }
+    assert_eq!((r.has(hangs), r.word(NEVER)), (2, 0));
+    assert!(r.word(COUNT) > n + 1000, "the M4 goes on");
+    let mut r = run(",core=m4");
+    assert_eq!((r.has("bad access"), r.word(NEVER)), (0, 1));
+}
+
+/// The options of a USB0 with `faults`, and restarts.
+fn usb0(faults: &str) -> HostModel {
+    HostModel {
+        usb0: Usb0Faults::parse(faults).unwrap(),
+        ..restarting("", "")
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-012, REQ-SIM-030, REQ-SIM-061, REQ-SIM-118
+/// The other faults of USB0: each start sees them, with `until=reset` only the first, and the
+/// end of the run knows that they struck. An access without its clock goes by `--unclocked`.
+#[test]
+fn usb0_faults_of_the_chip() {
+    const SEEN: u32 = 0x1000_8300;
+    let stat = 0x4005_1004 + lpc43xx::clocks::branch::M4_USB0.off as u32;
+    for (fault, reg, set, at) in [
+        ("no-clock", stat, 1, stat - 4),
+        ("in-reset", USBCMD, 2, USBCMD),
+        ("prime-stuck", ENDPTPRIME, 1 << 16, ENDPTPRIME),
+    ] {
+        // each start writes `set` and keeps what `reg` shows then
+        let p = || {
+            program()
+                .start(2)
+                .watchdog()
+                .store(at, set)
+                .load(reg)
+                .lit(2, COUNT)
+                .raw(&[0x6813]) // ldr r3,[r2]
+                .lit(0, SEEN)
+                .raw(&[0xF840, 0x1023]) // str r1,[r0,r3,lsl #2]
+                .hang()
+        };
+        let seen = |keys: &str| {
+            let mut r = Rig::new(p(), usb0(keys));
+            r.run(20);
+            assert_eq!(r.word(COUNT), 3, "{keys} {:?}", r.events());
+            assert!(r.h().outcomes()[0].struck > 0, "{keys}");
+            [1, 2].map(|n| r.word(SEEN + 4 * n) & set)
+        };
+        let (bad, good) = if fault == "no-clock" {
+            (0, 1)
+        } else {
+            (set, 0)
+        };
+        assert_eq!(seen(fault), [bad, bad], "{fault}");
+        assert_eq!(
+            seen(&format!("{fault},until=reset")),
+            [bad, good],
+            "{fault}"
+        );
+    }
+    let m = HostModel {
+        unclocked: Unclocked::Stall,
+        ..usb0("no-clock")
+    };
+    let mut r = Rig::new(program().load(USBCMD).store(NEVER, 1).hang(), m);
+    r.run(3);
+    let e = "unclocked access: m4";
+    assert_eq!((r.has(e), r.word(NEVER)), (1, 0), "{:?}", r.events());
+}
+
 // TRLC-LINKS: REQ-SIM-005, REQ-SIM-016
 /// The M0 is a second core that can fault or hang alone; the M4 goes on, a new release of
 /// M0APP_RST starts it again, and a fault of a held M0 is reported as not fired.
@@ -522,6 +768,123 @@ fn the_m0_faults_alone() {
     r.run(1);
     assert_eq!(r.word(FAULTED), 1, "its own HardFault handler ran");
     assert!(r.h().stopped().is_none());
+}
+
+// TRLC-LINKS: REQ-SIM-012, REQ-SIM-016
+/// The M0 needs its branch clock: released without it, it executes nothing until the clock is
+/// switched on, and it stands still where it was when the clock goes off. The M4 goes on.
+#[test]
+fn the_m0_needs_its_clock() {
+    const CLOCK: u32 = 0x4005_1490; // CLK_M4_M0APP_CFG
+    let count = |at| {
+        Asm::default()
+            .lit(0, at)
+            .raw(&[0x6801, 0x3101, 0x6001, 0xE7FB]) // 1: ldr; adds #1; str; b 1b
+    };
+    let (n4, n0) = (0x2000_8004, 0x2000_8000);
+    let mut img = program()
+        .store(CLOCK, 0)
+        .store(0x4004_3404, 0x2000_0000) // M0APPMEMMAP
+        .store(0x4005_3104, 0) // release
+        .lit(0, n4)
+        .raw(&[0x6801, 0x3101, 0x6001, 0xE7FB])
+        .image(0x1000_0000);
+    img.segments.extend(count(n0).image(0x2000_0000).segments);
+    let mut h = bare();
+    h.set_model(restarting("", ""), Some(img));
+    h.start_by_loader();
+    let mut r = Rig::of(h);
+    r.run(3);
+    assert_eq!(r.word(n0), 0, "it does not execute");
+    assert_eq!(r.has("m0 out of reset with CLK_M4_M0APP off"), 1);
+    for _ in 0..2 {
+        let set = |r: &mut Rig, on| {
+            let now = r.b.now();
+            r.h().loader_write(now, (CLOCK, on, 0));
+        };
+        let (a, m4) = (r.word(n0), r.word(n4));
+        set(&mut r, 1);
+        r.run(2);
+        let b = r.word(n0);
+        // about 200 MHz and some ten cycles a turn: only the time with the clock counts
+        assert!((10_000..100_000).contains(&(b - a)), "{a} {b}");
+        set(&mut r, 0);
+        r.run(1);
+        let b = r.word(n0);
+        r.run(1);
+        assert_eq!(r.word(n0), b, "it stands still");
+        assert!(r.word(n4) > m4 + 10_000, "the M4 goes on");
+    }
+    assert!(r.h().stopped().is_none());
+}
+
+// TRLC-LINKS: REQ-SIM-005, REQ-SIM-016, REQ-SIM-023
+/// A core that hangs for a time executes nothing in it and then goes on where it was, while
+/// the other core and the chip go on; a reset in that time ends the hang.
+#[test]
+fn a_core_hangs_for_a_time() {
+    const US: Ps = PS_PER_US;
+    let (n4, n0) = (0x2000_8004, 0x2000_8000);
+    // 1: ldr; adds #1; str; b 1b
+    let count = |at| {
+        Asm::default()
+            .lit(0, at)
+            .raw(&[0x6801, 0x3101, 0x6001, 0xE7FB])
+    };
+    let mut img = program()
+        .store(0x4004_3404, 0x2000_0000) // M0APPMEMMAP
+        .store(0x4005_3104, 0) // release
+        .lit(0, n4)
+        .raw(&[0x6801, 0x3101, 0x6001, 0xE7FB])
+        .image(0x1000_0000);
+    img.segments.extend(count(n0).image(0x2000_0000).segments);
+    let mut h = bare();
+    h.set_model(restarting("", ""), Some(img));
+    h.start_by_loader();
+    let mut r = Rig::of(h);
+    r.run(3);
+    let ends = |r: &mut Rig| r.has("goes on at pc=");
+    for m4 in [true, false] {
+        let (mine, other) = if m4 { (n4, n0) } else { (n0, n4) };
+        let (at, ended) = (r.b.now(), ends(&mut r));
+        let f = CoreFault::HangFor(1200 * US);
+        r.h().inject_core_fault(m4, f).unwrap();
+        assert!(r.h().inject_core_fault(m4, f).is_err(), "it hangs already");
+        let (a, o) = (r.word(mine), r.word(other));
+        r.b.run_until(at + 1190 * US);
+        assert_eq!((r.word(mine), ends(&mut r)), (a, ended), "m4: {m4}");
+        assert!(r.word(other) > o + 1000, "the other core goes on");
+        r.b.run_until(at + 1210 * US);
+        let after = r.word(mine) - a;
+        assert_eq!(ends(&mut r), ended + 1);
+        r.b.run_until(at + 1220 * US);
+        let ten_us = r.word(mine) - a - after;
+        assert!(after > 0 && after < 2 * ten_us, "{after} {ten_us}");
+    }
+    // both at once: only the chip runs, and both go on
+    let (at, a) = (r.b.now(), (r.word(n4), r.word(n0)));
+    r.h()
+        .inject_core_fault(true, CoreFault::HangFor(300 * US))
+        .unwrap();
+    r.h()
+        .inject_core_fault(false, CoreFault::HangFor(500 * US))
+        .unwrap();
+    r.b.run_until(at + 290 * US);
+    assert_eq!((r.word(n4), r.word(n0)), a);
+    r.b.run_until(at + 400 * US);
+    assert!(r.word(n4) > a.0 && r.word(n0) == a.1);
+    r.b.run_until(at + 600 * US);
+    assert!(r.word(n0) > a.1);
+    // a reset in that time: the core starts again, and nothing "goes on" later
+    let ended = ends(&mut r);
+    r.h()
+        .inject_core_fault(true, CoreFault::HangFor(5000 * US))
+        .unwrap();
+    r.h().scripted_reset(ScriptedReset::Pin).unwrap();
+    r.run(20);
+    assert_eq!(r.has("start 2: "), 1);
+    assert!(r.word(n4) > 0, "it runs");
+    assert_eq!(ends(&mut r), ended);
 }
 
 // ---- the loader
@@ -1004,6 +1367,85 @@ fn the_loader_leaves_the_watchdog_running() {
     assert_eq!(r.has("reset 1: watchdog"), 1, "{:?}", r.events());
 }
 
+// TRLC-LINKS: REQ-SIM-008, REQ-SIM-030
+/// `reg-delay`: time between the loader's last register write and the image, in which the chip
+/// runs on. A watchdog without its reset has run out in it: the image finds the counter at 0
+/// and WDTOF set by the run-out itself, and is not reset. A timer has counted.
+#[test]
+fn a_watchdog_runs_out_between_the_loader_and_the_image() {
+    const DOG: &str = "reg=0x40080004:3000,reg=0x40080000:1,reg=0x40080008:0xAA,\
+                       reg=0x40080008:0x55,reg=0x40084004:1";
+    let seen = |delay: &str| {
+        let p = program()
+            .load(WWDT + 0xC)
+            .lit(2, 0x2000_8000)
+            .raw(&[0x6011])
+            .load(TIMER0_TC)
+            .raw(&[0x6051]) // str r1,[r2,#4]
+            .start(1)
+            .hang();
+        let mut m = restarting("", "");
+        m.loader = Some(LoaderModel::parse(&format!("{DOG}{delay}")).unwrap());
+        let mut r = Rig::new(p, m);
+        r.run(40);
+        assert_eq!((r.has("reset 1"), r.has("start 1")), (0, 1));
+        let start = r.h().log.events.iter().find(|e| e.1.contains("start 1"));
+        let at = start.unwrap().0 / PS_PER_US;
+        let left = [0, 4].map(|n| r.word(0x2000_8000 + n));
+        (at, left, r.word(MODS))
+    };
+    let (at0, [tv, _], mode) = seen("");
+    assert!(tv > 2900 && mode == 1, "{tv} {mode:#x}: it runs");
+    let (at, [tv, ticks], mode) = seen(",reg-delay=20ms");
+    assert_eq!(at - at0, 20_000);
+    // WDEN, WDTOF and WDINT (WARNINT = 0: with the time-out)
+    assert_eq!((tv, mode), (0, 0b1101));
+    let us = ticks / 204;
+    assert!((20_000..20_100).contains(&us), "TIMER0: {us} us");
+}
+
+// TRLC-LINKS: REQ-SIM-008, REQ-SIM-016, REQ-SIM-030
+/// A watchdog with its reset that runs out while the loader waits resets the chip: the loader
+/// begins again, and no image starts. A run without restarts ends there.
+#[test]
+fn a_watchdog_ends_the_wait_of_the_loader() {
+    const DOG: &str = "reg=0x40080004:3000,reg=0x40080000:3,reg=0x40080008:0xAA,\
+                       reg=0x40080008:0x55,reg-delay=20ms";
+    let m = |restarts: Option<u32>| HostModel {
+        loader: Some(LoaderModel::parse(DOG).unwrap()),
+        reset: restarts.map(|n| ResetModel::parse(n, "", "").unwrap()),
+        ..Default::default()
+    };
+    let mut r = Rig::new(program().hang(), m(Some(2)));
+    r.run(60);
+    assert_eq!((r.has("start 1"), r.has("watchdog time-out")), (0, 3));
+    assert_eq!(r.has("no start left after 2 restarts"), 1);
+    let e = r.h().log.events.clone();
+    let resets: Vec<_> = e.iter().filter(|e| e.1.starts_with("reset ")).collect();
+    let apart = (resets[1].0 - resets[0].0) / PS_PER_US;
+    assert!((1000..3000).contains(&apart), "{apart} us");
+    let mut r = Rig::new(program().hang(), m(None));
+    r.run(60);
+    assert_eq!(r.has("start 1"), 0);
+    assert!(r.h().stopped().is_some());
+
+    // `delay` runs past a watchdog that a reset of the M4 alone left running
+    let p = || {
+        let p = program().start(1).watchdog();
+        p.store(0xE000_ED0C, 0x05FA_0004).hang()
+    };
+    // without the wait the second start is there before the watchdog
+    for (delay, third) in [("0ms", 1), ("20ms", 0)] {
+        let mut m = restarting("", "");
+        m.loader = Some(LoaderModel::parse(&format!("delay={delay}")).unwrap());
+        let mut r = Rig::new(p(), m);
+        r.run(80);
+        assert_eq!(r.has("reset 1: SYSRESETREQ"), 1, "{:?}", r.events());
+        assert_eq!(r.has("watchdog time-out"), 1, "{delay} {:?}", r.events());
+        assert_eq!((r.has("start 2"), r.has("start 3")), (1, third), "{delay}");
+    }
+}
+
 // TRLC-LINKS: REQ-SIM-010, REQ-SIM-012, REQ-SIM-030
 /// The loader leaves the cores at another clock: their cycles, SysTick and a timer of a
 /// peripheral clock take the time that this clock gives.
@@ -1041,6 +1483,85 @@ fn the_loader_leaves_another_core_clock() {
         assert!(near(u64::from(a.1 - b.1), mhz), "{l}: SysTick");
         assert!(near(u64::from(b.2 - a.2), timer_mhz), "{l}: {}", b.2 - a.2);
     }
+}
+
+// TRLC-LINKS: REQ-SIM-020, REQ-SIM-030, REQ-SIM-117
+/// The state of the board at every start, and another loader model from a restart on: the two
+/// runs are alike up to the restart, and then differ only in what the loader left.
+#[cfg(feature = "snapshot")]
+#[test]
+fn two_loaders_are_compared_on_the_same_unit() {
+    let run = |first: &str, then: Option<&str>, fault: Option<&str>| {
+        let mut h = bare();
+        h.emmc = Some(card_with_copies());
+        let m = HostModel {
+            loader: Some(LoaderModel::parse(first).unwrap()),
+            state_starts: true,
+            ..restarting("", "")
+        };
+        h.set_model(m, None);
+        h.start_by_loader();
+        let mut r = Rig::of(h);
+        r.run(5);
+        if let Some(l) = then {
+            let line = crate::script::parse(&format!("0 loader {l}")).unwrap();
+            let l = crate::hostmodel::ScriptLoader::parse(l).unwrap();
+            r.h().set_next_loader(l).unwrap();
+            r.h().note_injection(&line[0].action, true);
+        }
+        r.h().scripted_reset(ScriptedReset::Watchdog).unwrap();
+        for l in ["reset watchdog"].into_iter().chain(fault) {
+            let line = crate::script::parse(&format!("0 {l}")).unwrap();
+            r.h().note_injection(&line[0].action, true);
+        }
+        r.run(5);
+        let v = std::mem::take(&mut r.h().states);
+        assert_eq!(v.iter().map(|s| s.start).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!((&v[0].loader, v[1].loader.as_deref()), (&None, then));
+        let asked = 1 + usize::from(then.is_some()) + usize::from(fault.is_some());
+        assert_eq!(r.h().outcomes().len(), asked, "the log has the line");
+        v.into_iter().map(|s| s.text.unwrap()).collect::<Vec<_>>()
+    };
+    let states = |first: &str, then: Option<&str>| run(first, then, None);
+    let plain = states("first=0", None);
+    let text = &plain[0];
+    assert!(text.contains("\nhost.emmc.") && text.contains("\nfabric."));
+    assert!(
+        !text.contains("host.model.loader."),
+        "the options are left out"
+    );
+    assert!(
+        plain[1].contains("Reset(Watchdog)"),
+        "what was done to the unit"
+    );
+    // the same loader again, under another name of its options: the line leaves no trace
+    assert!(states("first=0", Some("check=image")) == plain);
+    for fault in ["emmc fail-reads on", "usb bus-reset"] {
+        let v = run("first=0", Some("check=image"), Some(fault));
+        assert!(v[0] == plain[0] && v[1] != plain[1], "{fault} stays in it");
+    }
+    let other = states("first=0", Some("wdtof=clear"));
+    assert!(other[0] == plain[0]);
+    let differ: Vec<_> = plain[1]
+        .lines()
+        .zip(other[1].lines())
+        .filter(|(a, b)| a != b)
+        .map(|(a, _)| a.split('=').next().unwrap())
+        .collect();
+    assert!(!differ.is_empty(), "the flag of the watchdog");
+    assert!(differ.iter().all(|n| n.contains(".wwdt.")), "{differ:?}");
+    // the time after the register writes is part of the state, and only when asked for
+    const DOG: &str =
+        "reg=0x40080004:3000,reg=0x40080000:1,reg=0x40080008:0xAA,reg=0x40080008:0x55";
+    let ran_out = |delay: &str| {
+        let v = states("first=0", Some(&format!("{DOG}{delay}")));
+        v[1].lines()
+            .any(|x| x.contains(".wwdt.tv") && x.ends_with("=0"))
+    };
+    assert!(!ran_out("") && ran_out(",reg-delay=2ms"));
+    // the state is that before the first instruction: the core has executed none
+    let m4 = plain[0].lines().find(|l| l.starts_with("host.m4["));
+    assert!(m4.is_some());
 }
 
 // TRLC-LINKS: REQ-SIM-018, REQ-SIM-030
@@ -1083,6 +1604,259 @@ fn status(c: &mut dyn SdCard, t: Ps) -> u32 {
         sim_core::sd::SdResponse::R48(v) => v,
         _ => 0,
     }
+}
+
+/// A file of its own for a trace of the card, and what is in it.
+fn trace_file(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("board-card-trace-{}-{name}", std::process::id()))
+}
+
+/// Trace the card from now on.
+fn trace(r: &mut Rig, p: &std::path::Path, why: Option<&'static str>) {
+    let h = r.h();
+    h.emmc.as_mut().unwrap().account_reads(Some("other"));
+    h.emmc_faults.trace = Some(CardTrace::create(p, why).unwrap());
+}
+
+/// End the trace of the card; its lines (without the head) and why it is not complete.
+fn traced(r: &mut Rig, p: &std::path::Path) -> (Vec<String>, Option<&'static str>) {
+    r.h().account_card(0);
+    let t = r.h().emmc_faults.trace.take().unwrap();
+    let (n, lost) = t.finish().unwrap();
+    let text = std::fs::read_to_string(p).unwrap();
+    std::fs::remove_file(p).unwrap();
+    let mut l: Vec<_> = text.lines().map(str::to_string).collect();
+    assert_eq!(l.remove(0), "emmc-trace 2 kinds=host,loader,sim");
+    let end = l.last().is_some_and(|e| e.starts_with("end "));
+    assert_eq!(end, lost.is_none());
+    if end {
+        assert_eq!(l.pop().unwrap(), format!("end commands={n}"));
+    }
+    assert_eq!(l.len() as u64, n);
+    (l, lost)
+}
+
+// TRLC-LINKS: REQ-SIM-030, REQ-SIM-042
+/// The loader's reads are in the trace: a header, and an image; one that fails says so.
+#[test]
+fn the_trace_has_the_loaders_reads() {
+    let p = trace_file("loader");
+    let [hdr0, hdr1] = [0, 1].map(|n| u64::from(crate::storage::partition(n).unwrap().0));
+    let mut h = bare();
+    let mut e = card_with_copies();
+    e.set_read_errors(&[devices::emmc::ReadError {
+        first: hdr0 + 1,
+        count: 1,
+        heal: false,
+        kind: devices::emmc::ReadErrorKind::Timeout,
+    }])
+    .unwrap();
+    e.account_reads(Some("other"));
+    h.emmc = Some(e);
+    let m = HostModel {
+        loader: Some(LoaderModel::parse("fallback=on").unwrap()),
+        ..restarting("", "")
+    };
+    h.set_model(m, None);
+    h.emmc_faults.trace = Some(CardTrace::create(&p, None).unwrap());
+    h.start_by_loader();
+    let mut r = Rig::of(h);
+    r.run(5);
+    assert_eq!(r.word(COUNT), 2);
+    let (l, lost) = traced(&mut r, &p);
+    let mut sector = vec![0; 512];
+    let e = r.h().emmc.as_mut().unwrap();
+    let st = e.store(Partition::User).unwrap();
+    st.read(hdr1 * 512, &mut sector);
+    let mine: Vec<_> = l
+        .iter()
+        .filter_map(|l| Some(l.split_once(" LOADER ")?.1))
+        .collect();
+    assert_eq!((mine.len(), lost), (4, None), "{l:?}");
+    assert!(mine[0].starts_with(&format!("{hdr0:#x} 1 ok ")));
+    let at = format!("{:#x} ", hdr0 + 1);
+    assert!(mine[1].starts_with(&at) && mine[1].ends_with(" failed -"));
+    let hash = fnv1a(0, &sector);
+    assert_eq!(mine[2], format!("{hdr1:#x} 1 ok {hash:016x}"));
+    let at = format!("{:#x} ", hdr1 + 1);
+    assert!(mine[3].starts_with(&at) && mine[3].contains(" ok "));
+}
+
+// TRLC-LINKS: REQ-SIM-018, REQ-SIM-042
+/// Every read and write is in the trace with its command, whatever area it is of and whatever
+/// commands come between its blocks; a failed block has a mark.
+#[test]
+fn the_trace_is_complete() {
+    let p = trace_file("host");
+    let (mut r, t) = card_rig(&["read-crc 0x21", "write-crc 9"]);
+    trace(&mut r, &p, None);
+    let ms = PS_PER_MS;
+    r.card(|c| {
+        let mut b = [0; 512];
+        c.command(t, 8, 0);
+        c.read_data(t, &mut b).unwrap();
+        // a status between the blocks of an open read
+        c.command(t, 18, 0x20);
+        c.read_data(t, &mut b).unwrap();
+        c.command(t, 13, 1 << 16);
+        assert!(c.read_data(t, &mut b).is_err());
+        c.read_data(t, &mut b).unwrap();
+        c.block_lost(t, None);
+        c.command(t, 12, 0);
+        c.command(t, 24, 9);
+        assert!(c.write_data(t, &[1; 512]).is_err());
+        c.command(t, 12, 0);
+        c.command(t + ms, 24, 10);
+        c.write_data(t + ms, &[1; 512]).unwrap();
+        c.command(t + 100 * ms, 24, 11);
+        c.block_lost(t + 100 * ms, Some(&[1; 512]));
+        c.command(t + 100 * ms, 12, 0);
+        for part in [1, 2, 3] {
+            let t = t + 200 * ms * part;
+            c.command(t, 6, 0x03B3_0000 | (part as u32) << 8);
+            c.command(t + 100 * ms, 23, 1);
+            c.command(t + 100 * ms, 18, 0);
+            c.read_data(t + 100 * ms, &mut b).unwrap();
+        }
+    });
+    let (l, lost) = traced(&mut r, &p);
+    assert_eq!(lost, None);
+    // the lines of a command, without the time and the response
+    let of = |cmd: &str| -> Vec<String> {
+        let mine = l.iter().map(|l| l.split_once(' ').unwrap().1);
+        mine.filter(|l| l.starts_with(cmd))
+            .map(|l| {
+                let w: Vec<_> = l.split(' ').collect();
+                [&w[1..3], &w[4..]].concat().join(" ")
+            })
+            .collect()
+    };
+    let hash = |d: &[u8]| format!("{:016x}", fnv1a(0, d));
+    let (zero, one) = (hash(&[0; 512]), hash(&[1; 512]));
+    assert_eq!(of("CMD8 ").len(), 1);
+    assert!(of("CMD8 ")[0].starts_with("0x00000000 1 "));
+    assert_eq!(
+        of("CMD18 "),
+        [
+            format!("0x00000020 3 {zero} failed=2 first=1"),
+            format!("0x00000000 1 {zero} area=boot1"),
+            format!("0x00000000 1 {zero} area=boot2"),
+            format!("0x00000000 1 {zero} area=rpmb"),
+        ]
+    );
+    assert_eq!(of("CMD13 "), ["0x00010000 0 -"]);
+    assert_eq!(
+        of("CMD24 "),
+        [
+            "0x00000009 1 - failed=1 first=0".to_string(),
+            format!("0x0000000a 1 {one}"),
+            "0x0000000b 1 - failed=1 first=0".to_string(),
+        ]
+    );
+    let at = |c: &str| l.iter().position(|l| l.contains(c)).unwrap();
+    assert!(at("CMD18 ") < at("CMD13 ") && at("CMD13 ") < at("CMD12 "));
+}
+
+// TRLC-LINKS: REQ-SIM-018, REQ-SIM-042
+/// Injected failures of all reads and writes, and the block at a power cut, have the mark too.
+#[test]
+fn the_trace_marks_every_failure() {
+    let p = trace_file("failures");
+    let (mut r, t) = card_rig(&[]);
+    trace(&mut r, &p, None);
+    let write = |c: &mut dyn SdCard| {
+        c.command(t, 24, 3);
+        let _ = c.write_data(t, &[1; 512]);
+        c.command(t, 12, 0);
+    };
+    r.h().emmc_faults.fail_writes = true;
+    r.card(write);
+    r.h().emmc_faults.fail_reads = true;
+    r.card(|c| {
+        c.command(t, 17, 3);
+        assert!(c.read_data(t, &mut [0; 512]).is_err());
+    });
+    let h = r.h();
+    h.emmc_faults.fail_writes = false;
+    h.emmc_faults.cut_at = Some(h.emmc_blocks_written);
+    r.card(write);
+    let (l, lost) = traced(&mut r, &p);
+    assert_eq!(lost, None);
+    let data: Vec<_> = l.iter().filter(|l| l.contains("failed=")).collect();
+    assert_eq!(data.len(), 3, "{l:#?}");
+    assert!(data.iter().all(|l| l.ends_with(" - failed=1 first=0")));
+}
+
+// TRLC-LINKS: REQ-SIM-020, REQ-SIM-042
+/// There is no limit to the number of commands; a trace that lacks something has no last line;
+/// a copy of the chip that goes on takes back what another one wrote.
+#[test]
+fn the_trace_says_when_it_is_not_complete() {
+    let p = trace_file("limits");
+    let (mut r, t) = card_rig(&[]);
+    trace(&mut r, &p, Some("begun late"));
+    assert_eq!(traced(&mut r, &p), (vec![], Some("begun late")));
+    // the block of a command from before the trace
+    r.card(|c| c.command(t, 18, 0));
+    trace(&mut r, &p, None);
+    r.card(|c| c.read_data(t, &mut [0; 512]).unwrap());
+    assert!(traced(&mut r, &p).1.is_some());
+    // more commands within an open read than are held back, without and with a block after them
+    for more in [false, true] {
+        trace(&mut r, &p, None);
+        r.card(|c| {
+            c.command(t, 12, 0);
+            c.command(t, 18, 0);
+            for _ in 0..10_000 {
+                status(c, t);
+            }
+            if more {
+                c.read_data(t, &mut [0; 512]).unwrap();
+            }
+        });
+        let (l, lost) = traced(&mut r, &p);
+        assert_eq!((l.len(), lost.is_some()), (10_002, more));
+    }
+    trace(&mut r, &p, None);
+    r.card(|c| status(c, t));
+    let old = r.h().emmc_faults.trace.clone().unwrap();
+    r.card(|c| assert!((0..1000).all(|_| status(c, t) != 0)));
+    old.rewind();
+    r.h().emmc_faults.trace = Some(old);
+    r.card(|c| c.command(t, 12, 0));
+    let (l, lost) = traced(&mut r, &p);
+    assert_eq!((l.len(), lost), (2, None), "{l:?}");
+}
+
+// TRLC-LINKS: REQ-SIM-042
+/// A read of the card's store is in the trace whoever made it: the simulator's own as such, and
+/// one by the card that no command explains takes the last line away.
+#[test]
+fn no_reader_of_the_card_is_forgotten() {
+    let p = trace_file("readers");
+    let (mut r, t) = card_rig(&[]);
+    trace(&mut r, &p, None);
+    let e = r.h().emmc.as_mut().unwrap();
+    let boot = e.store(Partition::Boot2).unwrap();
+    boot.read(512, &mut [0; 1024]);
+    r.card(|c| c.command(t, 18, 0));
+    r.h()
+        .emmc
+        .as_mut()
+        .unwrap()
+        .store(Partition::User)
+        .unwrap()
+        .read(0, &mut [0; 512]);
+    r.card(|c| c.read_data(t, &mut [0; 512]).unwrap());
+    let (l, lost) = traced(&mut r, &p);
+    assert_eq!((l.len(), lost), (3, None), "{l:?}");
+    assert!(l[0].ends_with(" SIM 0x1 2 ok - what=other area=boot2"));
+    assert!(l[1].contains(" CMD18 0x00000000 1 "));
+    assert!(l[2].ends_with(" SIM 0x0 1 ok - what=other"));
+    trace(&mut r, &p, None);
+    let e = r.h().emmc.as_mut().unwrap();
+    e.read_sectors(t, 0, &mut [0; 512]).unwrap();
+    assert!(traced(&mut r, &p).1.is_some());
 }
 
 // TRLC-LINKS: REQ-SIM-018
@@ -1191,6 +1965,51 @@ fn card_fails_in_a_bus_mode() {
 }
 
 // ---- records
+
+// TRLC-LINKS: REQ-SIM-021, REQ-SIM-041
+/// Every access of both cores to a range is logged with its value, in order, also those of a poll
+/// loop, and nothing else is.
+#[test]
+fn accesses_to_a_range_are_logged_with_values() {
+    const PC_1: u32 = 0x4008_6604;
+    let m4 = program()
+        .load(PC_1 + 8)
+        .store(PC_1, 0x54)
+        .raw(&[0x7802]) // ldrb r2,[r0]
+        .lit(0, ENDPTPRIME)
+        .lit(2, 50)
+        .raw(&[0x6803, 0x3A01, 0xD1FC]) // 1: ldr r3,[r0]; subs r2,#1; bne 1b
+        .store(0x4004_3404, 0x2000_0000) // M0APPMEMMAP
+        .store(0x4005_3104, 0) // release
+        .load(PC_1 + 4);
+    let mut img = m4.hang().image(0x1000_0000);
+    let m0 = Asm::default().load(PC_1).hang();
+    img.segments.extend(m0.image(0x2000_0000).segments);
+    let mut h = bare();
+    h.set_model(bad(&["0x40086608=fault"]), Some(img));
+    h.start_by_loader();
+    h.record(true, None);
+    let ranges = ["0x40086604+5", "0x400061B0"];
+    h.log.ranges = ranges.map(|r| peripheral_range(r).unwrap()).to_vec();
+    let mut r = Rig::of(h);
+    r.run(3);
+    let log = r.h().log.access.take().unwrap();
+    assert!(log[0].1.starts_with("range m4 pc=0x100000"), "{log:?}");
+    let of = |core: &str| -> Vec<&str> {
+        let core = format!("range {core} ");
+        let lines = log.iter().filter(|l| l.1.starts_with(&core));
+        lines.map(|l| l.1.split_once(" addr=").unwrap().1).collect()
+    };
+    let mut want = vec![
+        "0x40086604 bytes=4 write value=0x54",
+        "0x40086604 bytes=1 read value=0x54",
+    ];
+    want.extend(["0x400061b0 bytes=4 read value=0x0"; 50]);
+    want.push("0x40086608 bytes=4 read value=none (bus fault)");
+    assert_eq!(of("m4"), want);
+    assert_eq!(of("m0"), ["0x40086604 bytes=4 read value=0x54"]);
+    assert_eq!(log.len(), want.len() + 1);
+}
 
 // TRLC-LINKS: REQ-SIM-041
 /// The access log has the card's writes with their area, EXT_CSD changes, and the SPIFI, OTP

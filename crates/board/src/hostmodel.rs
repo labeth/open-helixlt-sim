@@ -32,9 +32,16 @@ pub struct HostModel {
     pub timing: ChipTiming,
     /// So many flushes of a primed endpoint of USB0 are refused (UM10503 §24.10.11.5).
     pub flushes_refused: u32,
+    /// What is wrong with USB0.
+    pub usb0: Usb0Faults,
+    /// Accesses of the cores that go wrong.
+    pub bad_accesses: Vec<BadAccess>,
     /// Record the machine state when a loader starts the M4 ([`crate::host::HostChip::dumps`]).
     pub dump_starts: bool,
-    /// Record it when the M4 reaches one of these addresses.
+    /// Record the state of the whole board before the first instruction of every start
+    /// ([`crate::host::HostChip::states`]).
+    pub state_starts: bool,
+    /// Record the machine state when the M4 reaches one of these addresses.
     pub dump_pcs: Vec<u32>,
 }
 
@@ -152,6 +159,177 @@ pub enum Unclocked {
     Stall,
 }
 
+/// A broken USB0, for tests of what the firmware does then (`--usb0`). Assumed faults: UM10503
+/// describes none of them. One that does not answer at all is a [`BadAccess`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub struct Usb0Faults {
+    /// CLK_M4_USB0 never runs, whatever its CFG says (its STAT shows it).
+    pub no_clock: bool,
+    /// USBCMD.RST never reads 0 again once it was written ([`lpc43xx::usb::UsbFaults::in_reset`]).
+    pub in_reset: bool,
+    /// Primes from this time on never end ([`lpc43xx::usb::UsbFaults::primes_stick`]).
+    pub primes_stick: Option<Ps>,
+    /// The first reset of the chip after a fault began ends it. False: it stays.
+    pub until_reset: bool,
+}
+
+impl Usb0Faults {
+    // TRLC-LINKS: REQ-SIM-030
+    /// `no-clock`, `in-reset`, `prime-stuck[@TIME]` and `until=reset`, separated by commas.
+    pub fn parse(list: &str) -> Parsed<Self> {
+        let mut f = Usb0Faults::default();
+        for key in list.split(',') {
+            match (key, key.split_once('@')) {
+                ("no-clock", _) => f.no_clock = true,
+                ("in-reset", _) => f.in_reset = true,
+                ("prime-stuck", _) => f.primes_stick = Some(0),
+                (_, Some(("prime-stuck", t))) => f.primes_stick = Some(parse_time(t)?),
+                ("until=reset", _) => f.until_reset = true,
+                _ => {
+                    let known = "no-clock|in-reset|prime-stuck[@TIME]|until=reset";
+                    return Err(format!("{key}: {known}"));
+                }
+            }
+        }
+        if !f.any() {
+            return Err(format!("{list}: names no fault"));
+        }
+        Ok(f)
+    }
+
+    // TRLC-LINKS: REQ-SIM-030
+    pub fn any(&self) -> bool {
+        self.no_clock || self.in_reset || self.primes_stick.is_some()
+    }
+}
+
+/// Accesses of a core to peripherals that go wrong, for tests of what the firmware does then
+/// (`--bad-access`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub struct BadAccess {
+    pub addr: u32,
+    pub len: u32,
+    /// The access never ends, and the core waits until it is reset. False: a bus error.
+    pub hangs: bool,
+    /// Only those of the M4 (true) or the M0.
+    pub m4: Option<bool>,
+    pub from: Ps,
+    /// Only the n-th access that fits, counted from 1 over the whole run; None: every one.
+    pub nth: Option<u64>,
+    /// The first reset of the chip after `from` ends it.
+    pub until_reset: bool,
+}
+
+/// The addresses where every access of a core reaches the model: peripherals and SPIFI.
+const PERIPHERALS: [std::ops::Range<u32>; 3] = [
+    0x1400_0000..0x1800_0000,
+    0x4000_0000..0x4010_2000,
+    0x8000_0000..0x8800_0000,
+];
+
+// TRLC-LINKS: REQ-SIM-030, REQ-SIM-041
+/// `ADDR[+LEN]` within the peripherals or SPIFI, LEN 4 if not given: (address, length).
+pub fn peripheral_range(range: &str) -> Parsed<(u32, u32)> {
+    let (addr, len) = range.split_once('+').unwrap_or((range, "4"));
+    let (addr, len) = (number32(addr)?, number32(len)?);
+    let end = addr.checked_add(len).filter(|_| len > 0);
+    let is_seen = |end| {
+        PERIPHERALS
+            .iter()
+            .any(|p| p.contains(&addr) && end <= p.end)
+    };
+    if end.is_some_and(is_seen) {
+        Ok((addr, len))
+    } else {
+        Err(format!("{range}: not within the peripherals or SPIFI"))
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-030, REQ-SIM-041
+/// An access to `n` bytes from `a` touches the `len` bytes from `addr`.
+pub fn touches((addr, len): (u32, u32), (a, n): (u32, u32)) -> bool {
+    a < addr + len && addr < a.saturating_add(n)
+}
+
+impl BadAccess {
+    // TRLC-LINKS: REQ-SIM-030
+    /// `ADDR[+LEN]=hang|fault[,core=m4|m0][,from=TIME][,nth=N][,until=reset]`, LEN 4 if not
+    /// given.
+    pub fn parse(s: &str) -> Parsed<Self> {
+        let bad = |t: &str| {
+            format!("{t}: ADDR[+LEN]=hang|fault[,core=m4|m0][,from=TIME][,nth=N][,until=reset]")
+        };
+        let (range, how) = s.split_once('=').ok_or_else(|| bad(s))?;
+        let (addr, len) = peripheral_range(range)?;
+        let mut keys = how.split(',');
+        let hangs = match keys.next() {
+            Some("hang") => true,
+            Some("fault") => false,
+            _ => return Err(bad(s)),
+        };
+        let mut b = BadAccess {
+            addr,
+            len,
+            hangs,
+            m4: None,
+            from: 0,
+            nth: None,
+            until_reset: false,
+        };
+        for key in keys {
+            match key.split_once('=') {
+                Some(("core", "m4")) => b.m4 = Some(true),
+                Some(("core", "m0")) => b.m4 = Some(false),
+                Some(("from", t)) => b.from = parse_time(t)?,
+                Some(("nth", n)) => {
+                    b.nth = Some(number(n)?);
+                }
+                Some(("until", "reset")) => b.until_reset = true,
+                _ => return Err(bad(key)),
+            }
+        }
+        if b.nth == Some(0) {
+            return Err(format!("{s}: nth counts from 1"));
+        }
+        Ok(b)
+    }
+
+    // TRLC-LINKS: REQ-SIM-030
+    /// An access to `n` bytes from `a` touches the range.
+    pub fn touches(&self, a: u32, n: u32) -> bool {
+        touches((self.addr, self.len), (a, n))
+    }
+}
+
+impl std::fmt::Display for BadAccess {
+    // TRLC-LINKS: REQ-SIM-030
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let how = if self.hangs { "hang" } else { "fault" };
+        write!(f, "bad access {:#010x}+{:#x}={how}", self.addr, self.len)?;
+        if let Some(m4) = self.m4 {
+            write!(f, ",core={}", if m4 { "m4" } else { "m0" })?;
+        }
+        self.nth.map_or(Ok(()), |n| write!(f, ",nth={n}"))
+    }
+}
+
+/// A [`BadAccess`] in a run.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub struct BadSpot {
+    pub what: BadAccess,
+    /// Accesses that fit so far, and those that went wrong.
+    pub seen: u64,
+    pub struck: u64,
+    /// A reset has ended it.
+    pub over: bool,
+}
+
+/// Bad accesses of one [`BadAccess`] that have an event line each.
+pub const BAD_EVENTS: u64 = 1000;
+
 /// A range written at every start, before the image is loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
@@ -204,6 +382,9 @@ pub struct LoaderModel {
     pub wide_bus: bool,
     /// Time from the reset to its first register write.
     pub delay: Ps,
+    /// Time from its last register write to the start of the image, in which the chip goes on.
+    #[cfg_attr(feature = "snapshot", serde(default))]
+    pub reg_delay: Ps,
 }
 
 impl Default for LoaderModel {
@@ -226,6 +407,7 @@ impl Default for LoaderModel {
             card: CardLeft::Untouched,
             wide_bus: false,
             delay: 0,
+            reg_delay: 0,
         }
     }
 }
@@ -335,6 +517,9 @@ pub struct HostLog {
     /// Card writes, SPIFI, OTP and EEPROM accesses and those that program the panel controller
     /// (None: not recorded).
     pub access: Option<Vec<(Ps, String)>>,
+    /// Every access of a core to these ranges (address, length) goes there too, with its value.
+    #[cfg_attr(feature = "snapshot", serde(default))]
+    pub ranges: Vec<(u32, u32)>,
     /// Writes to these pins are events (None: no pins are watched).
     pub pins: Option<PinRoles>,
     /// The image of the first start that the loader model made, until the run takes it.
@@ -442,6 +627,32 @@ impl ResetModel {
     }
 }
 
+/// The loader model of a script line `loader KEYS`, with KEYS as the line has them.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScriptLoader {
+    pub model: LoaderModel,
+    pub keys: String,
+}
+
+impl ScriptLoader {
+    // TRLC-LINKS: REQ-SIM-023, REQ-SIM-030
+    pub fn parse(keys: &str) -> Parsed<Self> {
+        Ok(ScriptLoader {
+            model: LoaderModel::parse(keys)?,
+            keys: keys.into(),
+        })
+    }
+}
+
+impl std::fmt::Debug for ScriptLoader {
+    // TRLC-LINKS: REQ-SIM-118
+    /// The model alone: the keys say nothing that it does not.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.model.fmt(f)
+    }
+}
+
 impl LoaderModel {
     // TRLC-LINKS: REQ-SIM-030
     /// `KEY=VALUE[,KEY=VALUE...]`; `clocks-off` takes names joined by `+`, `reg` (repeatable)
@@ -455,6 +666,9 @@ impl LoaderModel {
             return Err(
                 "m0-reg needs m0=ADDR: a held M0 comes out of its reset with the NVIC clear".into(),
             );
+        }
+        if l.reg_delay != 0 && l.regs.is_empty() {
+            return Err("reg-delay needs reg=ADDR:VALUE: it is the time after these writes".into());
         }
         Ok(l)
     }
@@ -478,6 +692,7 @@ impl LoaderModel {
             "card" => self.card = card_left(v)?,
             "bus" => self.wide_bus = either(k, v, ("wide", "works"))?,
             "delay" => self.delay = parse_time(v)?,
+            "reg-delay" => self.reg_delay = parse_time(v)?,
             _ => return Err(format!("loader: unknown key '{k}'")),
         }
         Ok(())
@@ -765,7 +980,7 @@ mod tests {
         let l = LoaderModel::parse(
             "first=1,check=header,fallback=on,wdtof=set,clocks=reset,clocks-off=spifi+usb0,\
              reg=0x40043004:1,reg=0x10:0x20,word18=clear:64,after-watchdog=hang,card=transfer,\
-             delay=5ms",
+             delay=5ms,reg-delay=7ms",
         )
         .unwrap();
         assert_eq!((l.first, l.check, l.fallback), (1, Check::Header, true));
@@ -774,6 +989,7 @@ mod tests {
         assert_eq!(l.regs, [(0x4004_3004, 1), (0x10, 0x20)]);
         assert_eq!((l.word_18, l.card), (Word18::Clear(64), CardLeft::Transfer));
         assert!(l.hangs_after_watchdog && l.delay == 5 * sim_core::PS_PER_MS);
+        assert_eq!(l.reg_delay, 7 * sim_core::PS_PER_MS);
         for bad in [
             "",
             "first=2",
@@ -782,6 +998,10 @@ mod tests {
             "reg=5",
             "word18=x",
             "y=1",
+            "reg-delay=5ms",
+            "reg-delay=5ms,m0=0x10080000,m0-reg=0xE000E010:7",
+            "reg=0x10:0x20,reg-delay=5x",
+            "reg=0x10:0x20,reg-delay",
         ] {
             assert!(LoaderModel::parse(bad).is_err(), "{bad}");
         }

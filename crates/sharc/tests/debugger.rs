@@ -65,6 +65,31 @@ fn elf_runs_to_completion() {
     assert_eq!((d.sim.core.pe[0].r[5] >> 8) as u32, 260);
 }
 
+// TRLC-LINKS: REQ-SIM-043
+#[test]
+fn emuidle_is_a_breakpoint_for_a_debugger() {
+    // a software breakpoint stops under an emulator and is a NOP without one (PGR 8-6)
+    let src = PROG.replace("    R4 = 5;", "    EMUIDLE;\n    R4 = 5;");
+    let elf = build(&src);
+    let mut d = Debugger::new(Sharc::new(450_000_000));
+    d.load_elf(&elf).unwrap();
+    let mut alone = d.sim.clone();
+    let mut bus = NullBus;
+    let Halt::Breakpoint(at) = d.cont(&mut bus, 10_000) else {
+        panic!("did not stop");
+    };
+    assert_eq!(d.where_is(at).2, Some(line_of(&src, "R4 = 5;")));
+    assert_eq!(d.cont(&mut bus, 10_000), Halt::Idle);
+    // and in a step over lines, from the start
+    d.sim = alone.clone();
+    let h = (0..20).find_map(|_| match d.step(&mut bus, StepKind::Over, 1000) {
+        Halt::Step => None,
+        h => Some(h),
+    });
+    assert_eq!(h, Some(Halt::Breakpoint(at)));
+    assert_eq!(alone.run(&mut bus, 10_000, None).reason, sharc::Stop::Idle);
+}
+
 #[test]
 fn line_breakpoint_stack_and_stepping() {
     let elf = build(PROG);

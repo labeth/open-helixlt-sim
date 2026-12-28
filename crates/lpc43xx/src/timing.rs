@@ -59,4 +59,13 @@ impl Lpc4350 {
         self.p.wwdt.sync = t.watchdog;
         self.p.clocks.cgu.set_timing(t);
     }
+
+    // TRLC-LINKS: REQ-SIM-012, REQ-SIM-118
+    /// Fault for tests: CLK_M4_USB0 runs (`is_dead` false) or never does, from `now` on.
+    pub fn set_usb0_clock_dead(&mut self, now: Ps, is_dead: bool) {
+        let b = crate::clocks::branch::M4_USB0.off;
+        self.p.clocks.ccu1.set_dead(is_dead.then_some(b));
+        self.p.clocks.bump();
+        self.sync_clocks(now);
+    }
 }

@@ -231,6 +231,8 @@ pub(crate) type Layer = Arc<HashMap<u64, Box<[u8]>>>;
 pub(crate) struct Input {
     /// SHA-256 of the logical image (`emmc-image:`; the write log's base).
     pub(crate) sha: Option<[u8; 32]>,
+    /// Length of the logical image.
+    pub(crate) len: u64,
     /// SHA-256 of the `--emmc` file itself, the base of an `--emmc-out-delta`.
     pub(crate) base_sha: Option<[u8; 32]>,
     /// With `--emmc-delta`: its sectors and the image length.
@@ -245,15 +247,19 @@ pub(crate) fn input(base: Option<&Path>, delta: Option<&Path>) -> Result<Input, 
     let Some(b) = base else {
         return Ok(Input {
             sha: None,
+            len: 0,
             base_sha: None,
             layer: None,
         });
     };
     let Some(dp) = delta else {
         let h = crate::emmc_cut::sha256_file(b)?;
+        let len = Base::open(b)?.len;
+        crate::emmc_trace::file_read("card-hash", len);
         eprintln!("emmc-image: {} sha256={}", b.display(), hex(&h));
         return Ok(Input {
             sha: Some(h),
+            len,
             base_sha: Some(h),
             layer: None,
         });
@@ -261,6 +267,7 @@ pub(crate) fn input(base: Option<&Path>, delta: Option<&Path>) -> Result<Input, 
     let d = read(dp)?;
     let base = Base::open(b)?;
     check_image((b, &base), (dp, &d))?;
+    crate::emmc_trace::file_read("card-hash", d.head.image_len);
     let Head {
         image_sha,
         base_sha,
@@ -277,6 +284,7 @@ pub(crate) fn input(base: Option<&Path>, delta: Option<&Path>) -> Result<Input, 
     );
     Ok(Input {
         sha: Some(image_sha),
+        len: image_len,
         base_sha: Some(base_sha),
         layer: Some((Arc::new(layer(d, &base)), image_len)),
     })
@@ -397,6 +405,7 @@ pub(crate) fn save_store(
         image_len: len,
         base_len: blen,
     };
+    crate::emmc_trace::file_read("card-out", len);
     write(out, &head, secs())?;
     Ok(head.image_sha)
 }

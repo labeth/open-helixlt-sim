@@ -10,6 +10,31 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Arc;
 
+/// Who reads a store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    /// The device itself, for the board (a command, a boot, the loader's sectors).
+    Device,
+    /// The simulator, for the purpose that the word names.
+    Sim(&'static str),
+}
+
+/// Blocks that the simulator read, one after the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SimRead {
+    pub what: &'static str,
+    pub first: u64,
+    pub end: u64,
+}
+
+/// Every read of a store since the account was last taken.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadLog {
+    /// Blocks that the device read.
+    pub device: u64,
+    pub sim: Vec<SimRead>,
+}
+
 /// Clone gives an independent snapshot: the read-only base file is shared, the overlay of
 /// written blocks is copied.
 #[derive(Clone)]
@@ -31,6 +56,9 @@ pub struct CowStore {
         serde(serialize_with = "sim_core::snap::sorted_map")
     )]
     over: HashMap<u64, Box<[u8]>>,
+    /// Who reads now, and the account of the reads, if it is kept.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    reads: Option<(Reader, ReadLog)>,
 }
 
 /// An image given as a base file plus a delta.
@@ -56,6 +84,7 @@ impl CowStore {
             block,
             fill,
             over: HashMap::new(),
+            reads: None,
         }
     }
 
@@ -77,6 +106,7 @@ impl CowStore {
             block,
             fill,
             over: HashMap::new(),
+            reads: None,
         })
     }
 
@@ -122,6 +152,58 @@ impl CowStore {
         s
     }
 
+    // TRLC-LINKS: REQ-SIM-042
+    /// Keep an account of every read from now on, those that follow being `reader`'s; None: none.
+    pub fn account_reads(&mut self, reader: Option<Reader>) {
+        self.reads = reader.map(|r| (r, ReadLog::default()));
+    }
+
+    // TRLC-LINKS: REQ-SIM-042
+    /// The reads that follow are for `reader`; who it was before.
+    pub fn set_reader(&mut self, reader: Reader) -> Reader {
+        let now = self.reads.as_mut().map(|r| &mut r.0);
+        now.map_or(reader, |r| std::mem::replace(r, reader))
+    }
+
+    // TRLC-LINKS: REQ-SIM-042
+    /// The reads since the last call.
+    pub fn take_reads(&mut self) -> ReadLog {
+        let log = self.reads.as_mut().map(|r| &mut r.1);
+        log.map(std::mem::take).unwrap_or_default()
+    }
+
+    // TRLC-LINKS: REQ-SIM-042
+    fn note_read(&mut self, off: u64, len: usize) {
+        let Some((reader, log)) = self.reads.as_mut().filter(|_| len > 0) else {
+            return;
+        };
+        let bs = self.block as u64;
+        let (first, end) = (off / bs, (off + len as u64).div_ceil(bs));
+        let what = match *reader {
+            Reader::Device => {
+                log.device += end - first;
+                return;
+            }
+            Reader::Sim(what) => what,
+        };
+        match log.sim.last_mut() {
+            Some(l) if l.what == what && (l.first..=l.end).contains(&first) => {
+                l.end = l.end.max(end)
+            }
+            _ => log.sim.push(SimRead { what, first, end }),
+        }
+    }
+
+    // TRLC-LINKS: REQ-SIM-042
+    /// The written blocks go somewhere as a whole (a snapshot, an overlay file).
+    pub fn note_written_read(&mut self) {
+        let mut keys: Vec<_> = self.over.keys().copied().collect();
+        keys.sort_unstable();
+        for k in keys {
+            self.note_read(k * self.block as u64, self.block);
+        }
+    }
+
     // TRLC-LINKS: REQ-SIM-018
     pub fn len(&self) -> u64 {
         self.len
@@ -159,9 +241,31 @@ impl CowStore {
         b
     }
 
+    // TRLC-LINKS: REQ-SIM-030
+    /// Read whole blocks from block `n` on, as many as are neither layered nor written, in one
+    /// go; the bytes read.
+    fn read_plain(&self, n: u64, buf: &mut [u8]) -> usize {
+        let bs = self.block as u64;
+        let has = |m: &HashMap<u64, Box<[u8]>>, k| m.contains_key(&k);
+        let plain = |k| !has(&self.over, k) && !self.layer.as_ref().is_some_and(|l| has(l, k));
+        let most = (self.len.saturating_sub(n * bs) / bs).min(buf.len() as u64 / bs);
+        let count = (n..n + most).take_while(|&k| plain(k)).count();
+        let (buf, start) = (&mut buf[..count * self.block], n * bs);
+        let k = usize::try_from(self.base_len.saturating_sub(start)).unwrap_or(usize::MAX);
+        let k = k.min(buf.len());
+        if let Some(f) = self.base.as_ref().filter(|_| k > 0) {
+            f.read_exact_at(&mut buf[..k], start)
+                .expect("read base image");
+        }
+        let k = if self.base.is_some() { k } else { 0 };
+        buf[k..].fill(self.fill);
+        buf.len()
+    }
+
     // TRLC-LINKS: REQ-SIM-018
     /// Read bytes; the range must lie within `len` (bytes beyond read as `fill`).
     pub fn read(&mut self, off: u64, buf: &mut [u8]) {
+        self.note_read(off, buf.len());
         let bs = self.block as u64;
         let mut pos = 0usize;
         while pos < buf.len() {
@@ -172,6 +276,13 @@ impl CowStore {
             if a >= self.len {
                 buf[pos..].fill(self.fill);
                 return;
+            }
+            if o == 0 && buf.len() - pos > self.block {
+                let done = self.read_plain(n, &mut buf[pos..]);
+                pos += done;
+                if done > 0 {
+                    continue;
+                }
             }
             if let Some(b) = self.over.get(&n) {
                 buf[pos..pos + k].copy_from_slice(&b[o..o + k]);
@@ -261,7 +372,8 @@ impl CowStore {
     // TRLC-LINKS: REQ-SIM-030
     /// Write only the overlay: for each dirty block, an 8-byte little-endian block number
     /// followed by the block. Compact for large images.
-    pub fn save_overlay(&self, path: &Path) -> io::Result<()> {
+    pub fn save_overlay(&mut self, path: &Path) -> io::Result<()> {
+        self.note_written_read();
         let mut f = File::create(path)?;
         let mut keys: Vec<_> = self.over.keys().copied().collect();
         keys.sort_unstable();
@@ -295,6 +407,7 @@ impl CowStore {
     pub fn snapshot_rebase(&mut self, live: &CowStore) {
         self.base = live.base.clone();
         self.layer = live.layer.clone();
+        self.reads = live.reads.clone();
     }
 }
 
@@ -323,6 +436,13 @@ mod tests {
         s.read(510, &mut b);
         assert_eq!(b, [254, 9, 9, 1]);
         assert_eq!(s.dirty_blocks(), 2);
+        // a long read is the same as one of each byte
+        let (mut long, mut each) = ([0; 3000], [0; 3000]);
+        s.read(100, &mut long);
+        for (i, b) in each.iter_mut().enumerate() {
+            s.read(100 + i as u64, std::slice::from_mut(b));
+        }
+        assert_eq!(long, each);
         // base unchanged
         assert_eq!(std::fs::read(&p).unwrap()[511], 255);
         let out = tmp("out.img");
@@ -351,6 +471,34 @@ mod tests {
         assert_eq!(s.dirty_blocks(), 0);
         s.read(10, &mut b);
         assert_eq!(b, [0xFF, 0xFF]);
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+    // TRLC-LINKS: REQ-SIM-042
+    #[test]
+    fn every_read_is_in_the_account() {
+        let mut s = CowStore::in_memory(1 << 20, 512, 0);
+        s.read(0, &mut [0; 512]);
+        assert_eq!(s.take_reads(), ReadLog::default());
+        s.account_reads(Some(Reader::Sim("a")));
+        s.read(512, &mut [0; 600]);
+        s.read(1536, &mut [0; 512]);
+        assert_eq!(s.set_reader(Reader::Device), Reader::Sim("a"));
+        s.read(0, &mut [0; 1024]);
+        s.set_reader(Reader::Sim("b"));
+        s.write(5120, &[1; 512]);
+        let p = std::env::temp_dir().join(format!("devices-account-{}", std::process::id()));
+        s.save_overlay(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        s.save_as(Path::new("/dev/null")).unwrap();
+        let r = |what, first, end| SimRead { what, first, end };
+        let l = s.take_reads();
+        assert_eq!(l.device, 2);
+        assert_eq!(l.sim, [r("a", 1, 4), r("b", 10, 11), r("b", 0, 2048)]);
+        assert_eq!(s.take_reads(), ReadLog::default());
     }
 }
 

@@ -1080,6 +1080,9 @@ impl Adsp2146x {
                 t = self.epdma_word(c, t, link);
                 continue;
             }
+            if t > self.now {
+                break; // the block ends when its last word has been moved
+            }
             if !self.epdma_count_done(c, link) {
                 return;
             }

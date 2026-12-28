@@ -23,11 +23,11 @@ use crate::core::{
     ArmCore, Attr, Bus, BusFault, CoreStop, DirectRegion, Kind, ReadResult, Size, WriteResult,
 };
 use crate::cosim::{Chip, ChipCounters, Io, Port, PortKind, Request, Response, Signal, SignalIn};
-use crate::hostmodel::HostLog;
-use crate::hostmodel::{HostModel, Unclocked};
+use crate::hostmodel::{touches, BadSpot, HostLog, HostModel, Unclocked, BAD_EVENTS};
 use crate::image::LoadImage;
 use devices::emmc::{Emmc, Erased, Partition, Receiving};
 use devices::emmc_fault::OddWrite;
+use devices::store::Reader;
 /// Bus master of an access ([`RomUse`] records it).
 pub use lpc43xx::bus::Master;
 use lpc43xx::bus::{Access, BusError, DmaBus};
@@ -47,8 +47,10 @@ mod leave;
 pub mod restart;
 #[cfg(test)]
 mod restart_tests;
+pub mod trace;
 mod watch;
 pub use restart::{CoreFault, ScriptedReset};
+pub use watch::RANGES_NAMED;
 
 /// Bound of [`HostMem::pin_reg_writes`] (it is emptied at every slice end).
 const PIN_REG_WRITES_MAX: usize = 4096;
@@ -415,11 +417,16 @@ impl Ext for HostExt<'_, '_, '_> {
 /// The eMMC as the SD/MMC host sees it, counting written blocks (for power-cut sweeps).
 impl SdCard for HostExt<'_, '_, '_> {
     // TRLC-LINKS: REQ-SIM-017
+    fn data_lines(&self) -> Option<u32> {
+        self.emmc.as_deref().and_then(SdCard::data_lines)
+    }
+    // TRLC-LINKS: REQ-SIM-017
     fn command(&mut self, at: Ps, index: u8, arg: u32) -> sim_core::sd::SdCmdResult {
         if self.faults.cut {
             // REQ-SIM-030: after the power cut the card is unpowered: nothing reaches it.
             return sim_core::sd::SdCmdResult::none();
         }
+        let open = self.emmc.as_deref().is_some_and(Emmc::data_open);
         let r = self.with_card(at, |e| e.command(at, index, arg));
         if CARD_CHANGES.contains(&index) {
             self.log
@@ -432,15 +439,9 @@ impl SdCard for HostExt<'_, '_, '_> {
             sim_core::sd::SdResponse::R48(v) => Some(v),
             _ => None,
         };
-        if let Some(t) = self.faults.trace.as_mut().filter(|t| t.len() < 1 << 22) {
-            t.push(EmmcTraceEntry {
-                at,
-                cmd: index,
-                arg,
-                blocks: 0,
-                resp,
-                data_hash: 0,
-            });
+        if let Some(t) = self.faults.trace.as_mut() {
+            let now_open = self.emmc.as_deref().is_some_and(Emmc::data_open);
+            t.command((at, index, arg), resp, (open, now_open));
         }
         r
     }
@@ -452,9 +453,10 @@ impl SdCard for HostExt<'_, '_, '_> {
             self.log.access(at, || format!("card read {place}"));
         }
         let r = self.with_card(at, |e| e.read_data(at, buf));
-        if let Some(e) = self.faults.trace.as_mut().and_then(|t| t.last_mut()) {
-            e.blocks += 1;
-            e.data_hash = fnv1a(e.data_hash, buf);
+        let is_good = r.is_ok() && !self.faults.fail_reads;
+        self.trace_block(buf, is_good, from.map(|f| f.0));
+        if let (Some(t), Some(e)) = (self.faults.trace.as_mut(), self.emmc.as_deref_mut()) {
+            t.account(at, e, 1);
         }
         if self.faults.fail_reads && r.is_ok() {
             self.faults.failed_reads += 1;
@@ -465,7 +467,13 @@ impl SdCard for HostExt<'_, '_, '_> {
     }
     // TRLC-LINKS: REQ-SIM-017
     fn write_data(&mut self, at: Ps, data: &[u8]) -> Result<Ps, sim_core::sd::SdDataError> {
+        let target = self.emmc.as_deref().and_then(|e| e.receiving());
+        let area = match target {
+            Some(Receiving::Array(p, _)) => Some(p),
+            _ => None,
+        };
         if self.faults.fail_writes {
+            self.trace_block(data, false, area);
             self.faults.failed_writes += 1;
             self.log
                 .event(at, "card fault: fail-writes, data CRC error");
@@ -474,14 +482,11 @@ impl SdCard for HostExt<'_, '_, '_> {
         if self.faults.cut_at.is_some_and(|n| *self.emmc_writes >= n) {
             // REQ-SIM-030: the power is gone; nothing more reaches the array.
             self.faults.cut = true;
+            self.trace_block(data, false, area);
             return Ok(0);
         }
-        if let Some(e) = self.faults.trace.as_mut().and_then(|t| t.last_mut()) {
-            e.blocks += 1;
-            e.data_hash = fnv1a(e.data_hash, data);
-        }
-        let target = self.emmc.as_deref().unwrap().receiving();
         let r = self.with_card(at, |e| e.write_data(at, data));
+        self.trace_block(data, r.is_ok(), area);
         let odd = self.emmc.as_deref_mut().unwrap().take_odd_write();
         if r.is_ok() || odd == Some(OddWrite::Stored) {
             *self.emmc_writes += 1;
@@ -489,6 +494,14 @@ impl SdCard for HostExt<'_, '_, '_> {
             self.log_block(at, target, old.as_deref().unwrap_or(data));
         }
         r
+    }
+    // TRLC-LINKS: REQ-SIM-042
+    fn block_lost(&mut self, _at: Ps, data: Option<&[u8]>) {
+        match (data, self.faults.trace.as_mut()) {
+            (Some(d), _) => self.trace_block(d, false, None),
+            (None, Some(t)) => t.last_block_failed(),
+            _ => {}
+        }
     }
     // TRLC-LINKS: REQ-SIM-017
     fn read_access_ps(&self) -> Ps {
@@ -518,12 +531,22 @@ fn place(t: Option<Receiving>) -> String {
 }
 
 impl HostExt<'_, '_, '_> {
+    // TRLC-LINKS: REQ-SIM-042
+    fn trace_block(&mut self, data: &[u8], is_good: bool, p: Option<Partition>) {
+        if let Some(t) = self.faults.trace.as_mut() {
+            t.block(data, is_good, p.and_then(trace::area_of));
+        }
+    }
+
     // TRLC-LINKS: REQ-SIM-018, REQ-SIM-118
     /// An access to the card: faults that struck go to the event log, and the controller sees
     /// DAT0 held by a card that got stuck (`HostChip::card_line`).
     fn with_card<R>(&mut self, at: Ps, f: impl FnOnce(&mut Emmc) -> R) -> R {
         let e = self.emmc.as_deref_mut().unwrap();
         let was_stuck = e.stuck_busy();
+        if let Some(t) = self.faults.trace.as_mut() {
+            t.account(at, e, 0);
+        }
         let r = f(e);
         if e.stuck_busy() && !was_stuck {
             self.faults.dat0 = Some((at, true));
@@ -540,7 +563,9 @@ impl HostExt<'_, '_, '_> {
         let mut b = vec![0; 512];
         if let Some(Receiving::Array(p, pos)) = t {
             if let Some(s) = self.emmc.as_deref_mut().and_then(|e| e.store(p)) {
+                let was = s.set_reader(Reader::Sim("write-log"));
                 s.read(pos, &mut b);
+                s.set_reader(was);
             }
         }
         b
@@ -592,21 +617,6 @@ impl SpiPeer for HostExt<'_, '_, '_> {
     }
 }
 
-/// One eMMC command in `--emmc-trace`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
-pub struct EmmcTraceEntry {
-    pub at: Ps,
-    pub cmd: u8,
-    pub arg: u32,
-    /// Data blocks the command moved (read or written).
-    pub blocks: u32,
-    /// The 48-bit response payload (card status for R1/R1b), None for no or a 136-bit response.
-    pub resp: Option<u32>,
-    /// FNV-1a hash of the data blocks moved (0 for none): equal hashes, equal data.
-    pub data_hash: u64,
-}
-
 // TRLC-LINKS: REQ-SIM-041
 fn fnv1a(mut h: u64, data: &[u8]) -> u64 {
     if h == 0 {
@@ -635,9 +645,9 @@ pub struct EmmcFaults {
     pub cut_at: Option<u64>,
     /// Set when a cut happened.
     pub cut: bool,
-    /// eMMC command trace when enabled: (time, command index, argument, data blocks moved by
-    /// the command).
-    pub trace: Option<Vec<EmmcTraceEntry>>,
+    /// `--emmc-trace`: the file, shared by the chip and its speculative copies.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    pub trace: Option<trace::CardTrace>,
     /// `--emmc-write-log`: the file, shared by the chip and its speculative copies.
     #[cfg_attr(feature = "snapshot", serde(skip))]
     pub write_log: Option<std::sync::Arc<std::sync::Mutex<EmmcWriteLog>>>,
@@ -864,6 +874,8 @@ struct HostBus<'a, 'e, 'io, 'b> {
     /// The core accessed the chip (a peripheral, SPIFI, an event) during the slice.
     touched: bool,
     unclocked: Unclocked,
+    /// Accesses that go wrong.
+    bad: &'a mut [BadSpot],
     /// Resets go on within the run: a reset the core caused ends its slice.
     restarts: bool,
     /// The core waits for a block that does not answer: nothing it does counts any more.
@@ -929,14 +941,70 @@ fn peripheral(addr: u32) -> bool {
 
 impl HostBus<'_, '_, '_, '_> {
     // TRLC-LINKS: REQ-SIM-007, REQ-SIM-012
-    /// The block at `a` has its clock stopped and the run wants that to matter: the result of
-    /// the access. Also after the core hung in this slice.
-    fn no_clock(&mut self, a: u32, attr: &Attr) -> Option<Result<(), BusFault>> {
-        if self.unclocked == Unclocked::Ignore || attr.kind == Kind::Debug {
+    /// The access goes wrong (`--bad-access`, `--unclocked`): its result. Also after the core hung
+    /// in this slice.
+    #[inline]
+    fn no_answer(&mut self, at: (u32, usize, bool), attr: &Attr) -> Option<Result<(), BusFault>> {
+        if self.bad.is_empty() && self.unclocked == Unclocked::Ignore || attr.kind == Kind::Debug {
             return None;
         }
         if self.hung {
             return Some(Ok(()));
+        }
+        self.bad_access(at, attr)
+            .or_else(|| self.no_clock(at.0, attr))
+    }
+    // TRLC-LINKS: REQ-SIM-007, REQ-SIM-030, REQ-SIM-118
+    /// A `--bad-access` strikes this access (address, bytes, write). Each of them counts it; the
+    /// first that strikes decides.
+    fn bad_access(
+        &mut self,
+        (a, n, write): (u32, usize, bool),
+        attr: &Attr,
+    ) -> Option<Result<(), BusFault>> {
+        let (at, m4) = (self.now(attr), self.master == Master::M4);
+        let mut hit = None;
+        for (k, b) in self.bad.iter_mut().enumerate() {
+            let w = &b.what;
+            let is_core = w.m4.is_none_or(|x| x == m4);
+            if b.over || at < w.from || !is_core || !w.touches(a, n as u32) {
+                continue;
+            }
+            b.seen += 1;
+            if hit.is_none() && w.nth.is_none_or(|x| x == b.seen) {
+                b.struck += 1;
+                hit = Some((k, *b));
+            }
+        }
+        let (k, b) = hit?;
+        if b.struck <= BAD_EVENTS {
+            let (core, pc) = (core_name(m4), attr.pc);
+            let how = if write { "write" } else { "read" };
+            let end = if b.what.hangs {
+                "the core hangs"
+            } else {
+                "bus fault"
+            };
+            let nth = b.seen;
+            self.ext.log.event(
+                at,
+                format!(
+                    "injected: bad access {k}: {core} pc={pc:#010x} {how} addr={a:#010x} nth={nth}: {end}"
+                ),
+            );
+        }
+        if !b.what.hangs {
+            return Some(Err(BusFault));
+        }
+        self.hung = true;
+        self.yield_req = true;
+        Some(Ok(()))
+    }
+    // TRLC-LINKS: REQ-SIM-007, REQ-SIM-012
+    /// The block at `a` has its clock stopped and the run wants that to matter.
+    fn no_clock(&mut self, a: u32, attr: &Attr) -> Option<Result<(), BusFault>> {
+        if self.unclocked == Unclocked::Ignore {
+            return None;
         }
         let block = if spifi_window(a) { SPIFI_REGS } else { a };
         let clock = self.chip.unclocked(block)?;
@@ -969,6 +1037,64 @@ impl HostBus<'_, '_, '_, '_> {
             format!("{what} {core} pc={pc:#010x} addr={a:#010x} bytes={n} {how}")
         });
     }
+    // TRLC-LINKS: REQ-SIM-007, REQ-SIM-016, REQ-SIM-041
+    /// A read of a peripheral or through a SPIFI window.
+    fn outer_read(&mut self, a: u32, n: usize, attr: &Attr) -> ReadResult {
+        self.log_access(a, (n, None), attr);
+        let r = match self.no_answer((a, n, false), attr) {
+            Some(r) => r.map(|()| (0, 0)),
+            None if peripheral(a) => self.peripheral_read(a, n, attr),
+            None => {
+                self.touched = true;
+                self.spifi_read(a, n, attr)
+            }
+        };
+        self.log_range((a, n, false), r.map(|v| v.0), attr);
+        r
+    }
+    // TRLC-LINKS: REQ-SIM-007, REQ-SIM-016, REQ-SIM-041
+    /// A write to a peripheral or through a SPIFI window; None: nothing there takes it.
+    fn outer_write(&mut self, w: (u32, usize, u32), attr: &Attr) -> Option<WriteResult> {
+        let (a, n, value) = w;
+        self.log_access(a, (n, Some(value)), attr);
+        let r = match self.no_answer((a, n, true), attr) {
+            Some(r) => Some(r.map(|()| 0)),
+            None if peripheral(a) => {
+                self.touched = true;
+                Some(self.peripheral_write(w, attr))
+            }
+            None => None,
+        };
+        let done = r.unwrap_or(Err(BusFault)).map(|_| value);
+        self.log_range((a, n, true), done, attr);
+        r
+    }
+    // TRLC-LINKS: REQ-SIM-041
+    /// Log an access (address, bytes, write) to one of the ranges asked for, with the value read
+    /// or written.
+    fn log_range(
+        &mut self,
+        (a, n, write): (u32, usize, bool),
+        value: Result<u32, BusFault>,
+        attr: &Attr,
+    ) {
+        let is_asked = |r: &(u32, u32)| touches(*r, (a, n as u32));
+        if attr.kind == Kind::Debug || !self.ext.log.ranges.iter().any(is_asked) {
+            return;
+        }
+        let (core, pc) = (core_name(self.master == Master::M4), attr.pc);
+        let at = self.now(attr);
+        let hung = self.hung;
+        self.ext.log.access(at, || {
+            let how = if write { "write" } else { "read" };
+            let end = match value {
+                _ if hung => "value=none (hangs)".into(),
+                Ok(v) => format!("value={v:#x}"),
+                Err(_) => "value=none (bus fault)".into(),
+            };
+            format!("range {core} pc={pc:#010x} addr={a:#010x} bytes={n} {how} {end}")
+        });
+    }
     // TRLC-LINKS: REQ-SIM-007, REQ-SIM-016
     /// A peripheral register read (counted when MMIO read counting is on).
     fn peripheral_read(&mut self, a: u32, n: usize, attr: &Attr) -> ReadResult {
@@ -979,6 +1105,12 @@ impl HostBus<'_, '_, '_, '_> {
             now: self.now(attr),
             master: self.master,
         };
+        if let Some((v, next)) = self.chip.look(&acc, (a, n as u8)) {
+            let moved = self.chip.irqs_after_look() != self.irqs;
+            self.yield_req |= moved || next.is_some_and(|e| e < self.limit);
+            return Ok((v, 0));
+        }
+        self.touched = true;
         let v = self
             .chip
             .read(&acc, (a, n as u8), (&mut *self.ext, &mut *self.mem));
@@ -1075,18 +1207,7 @@ impl Bus for HostBus<'_, '_, '_, '_> {
         let a = self.map(addr);
         let n = size.bytes() as usize;
         if peripheral(a) || spifi_window(a) {
-            self.log_access(a, (n, None), &attr);
-            if let Some(r) = self.no_clock(a, &attr) {
-                return r.map(|()| (0, 0));
-            }
-        }
-        if peripheral(a) {
-            self.touched = true;
-            return self.peripheral_read(a, n, &attr);
-        }
-        if spifi_window(a) {
-            self.touched = true;
-            return self.spifi_read(a, n, &attr);
+            return self.outer_read(a, n, &attr);
         }
         self.memory_read((addr, a), n, &attr)
     }
@@ -1095,14 +1216,9 @@ impl Bus for HostBus<'_, '_, '_, '_> {
         let a = self.map(addr);
         let n = size.bytes() as usize;
         if peripheral(a) || spifi_window(a) {
-            self.log_access(a, (n, Some(value)), &attr);
-            if let Some(r) = self.no_clock(a, &attr) {
-                return r.map(|()| 0);
+            if let Some(r) = self.outer_write((a, n, value), &attr) {
+                return r;
             }
-        }
-        if peripheral(a) {
-            self.touched = true;
-            return self.peripheral_write((a, n, value), &attr);
         }
         if rom(a) {
             let at = self.now(&attr);
@@ -1200,6 +1316,20 @@ enum CoreState {
     /// Does nothing until it is reset (lockup, an access that never ends, an injected hang),
     /// while the chip and the other core go on.
     Hung,
+    /// As `Hung`, but it goes on where it was at this time.
+    HungUntil(Ps),
+}
+
+/// One execution of a counted address ([`HostChip::pc_hits`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcHit {
+    /// When the instruction started (its cycle on the core's clock).
+    pub at: Ps,
+    /// By the M4 (else the M0).
+    pub m4: bool,
+    pub addr: u32,
+    /// The start of the chip it belongs to: resets of the M4 before it.
+    pub start: usize,
 }
 
 // ENGMODEL-LINKS: SM-SIM-HOST-CORE, STATE-CORE-HELD, STATE-CORE-RUNNING, STATE-CORE-STOPPED
@@ -1283,10 +1413,16 @@ pub struct HostChip<C: ArmCore> {
     /// at most [`PIN_DRIVERS_MAX`]. Saved in snapshots, so the identity-device transactions
     /// kept there keep their sites.
     pub pin_drivers: Vec<PinDriver>,
-    /// Executions of the addresses a run counts (`ArmCore::take_pc_counts`): (time, M4?,
-    /// address), for the run to take. Observation only. Run-time only (not saved).
+    /// Executions of the addresses a run counts (`ArmCore::take_pc_counts`), for the run to
+    /// take. Observation only. Run-time only (not saved).
     #[cfg_attr(feature = "snapshot", serde(skip))]
-    pub pc_hits: Vec<(Ps, bool, u32)>,
+    pub pc_hits: Vec<PcHit>,
+    /// Times of the M4's resets so far: each begins a start of the chip ([`PcHit::start`]).
+    /// Run-time only (not saved).
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    pub m4_resets: Vec<Ps>,
+    /// The accesses that go wrong ([`HostModel::bad_accesses`]), with their counts.
+    bad: Vec<BadSpot>,
     /// Resets, loader, clocks and lockup ([`HostChip::set_model`]).
     model: HostModel,
     /// Events and recorded accesses, for the run to take.
@@ -1296,6 +1432,26 @@ pub struct HostChip<C: ArmCore> {
     restart: restart::Progress,
     /// Machine states recorded ([`HostModel::dump_starts`]): (time, text), for the run to take.
     pub dumps: Vec<(Ps, String)>,
+    /// The loader model from the next start on (a script's `loader KEYS`).
+    next_loader: Option<Box<crate::hostmodel::LoaderModel>>,
+    /// KEYS of the script line that set `next_loader`, and of the one that set the loader model
+    /// in force. No part of the state: a snapshot from after such a line cannot be resumed.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    script_keys: (Option<String>, Option<String>),
+    /// States of the board at a start ([`HostModel::state_starts`]), for the run to take.
+    #[cfg_attr(feature = "snapshot", serde(skip))]
+    pub states: Vec<StartState>,
+}
+
+/// The state of the board before the first instruction of a start.
+#[derive(Clone, Debug)]
+pub struct StartState {
+    pub at: Ps,
+    /// 1 for the first start.
+    pub start: u32,
+    /// KEYS of the script line `loader KEYS` whose loader made this start; None: the run's own.
+    pub loader: Option<String>,
+    pub text: Result<String, String>,
 }
 
 /// One drive change of a traced pin (see [`HostChip::pin_drivers`]).
@@ -1343,11 +1499,16 @@ impl<C: ArmCore> HostChip<C> {
             traced_pins: Vec::new(),
             pin_drivers: Vec::new(),
             pc_hits: Vec::new(),
+            m4_resets: Vec::new(),
+            bad: Vec::new(),
             model: HostModel::default(),
             log: HostLog::default(),
             given: None,
             restart: restart::Progress::default(),
             dumps: Vec::new(),
+            next_loader: None,
+            script_keys: (None, None),
+            states: Vec::new(),
             polls_seen: 0,
             ssp_bursts: [0; 2],
             ssp_burst_breaks: [0; 2],
@@ -1591,6 +1752,7 @@ impl<C: ArmCore> HostChip<C> {
         self.m4.reset(&mut bus);
         bus.shadow = maps.1;
         self.m0.reset(&mut bus);
+        self.m4_resets.push(now);
         self.s4 = CoreState::Held;
         self.s0 = CoreState::Held;
         self.rom_boot_pending = true;
@@ -1700,7 +1862,7 @@ impl<C: ArmCore> HostChip<C> {
         } else {
             (self.s0, &self.m0, self.t0)
         };
-        if s != CoreState::Running {
+        if s != CoreState::Running || !self.clocked(m4) {
             return Some(None);
         }
         let w = core.idle_wake()?;
@@ -1743,10 +1905,15 @@ impl<C: ArmCore> HostChip<C> {
                         faults: &mut fake,
                     };
                     self.m0.reset(&mut bus);
+                    if !self.clocked(false) {
+                        let t = "m0 out of reset with CLK_M4_M0APP off: it does not execute";
+                        self.log.event(self.t0, t);
+                    }
                 }
                 out::CORE | out::M4 if r.active => {
                     // A reset of the M4 core: the boot ROM would run (not public).
                     self.s4 = CoreState::Stopped(CoreStop::ResetRequested);
+                    self.stop_boot();
                 }
                 _ => {}
             }
@@ -1866,7 +2033,12 @@ impl<C: ArmCore> HostChip<C> {
         let (why, hung) = why;
         self.cycles += used;
         for (pc, cyc) in self.core_mut(m4).take_pc_counts() {
-            self.pc_hits.push((grid.time(&clock, cyc), m4, pc));
+            self.pc_hits.push(PcHit {
+                at: grid.time(&clock, cyc),
+                m4,
+                addr: pc,
+                start: self.m4_resets.len(),
+            });
         }
         // the core's own cycle count, not `cyc0 + used`: a core stopped for a poll loop may be
         // back at the loop head with fewer cycles than it reported used
@@ -1922,6 +2094,10 @@ impl<C: ArmCore> HostChip<C> {
         let Some((a, sz)) = self.core(s.m4).poll_read() else {
             return t_new;
         };
+        let is_logged = self.log.ranges.iter().any(|&r| touches(r, (a, 4)));
+        if is_logged || self.bad.iter().any(|b| b.what.touches(a, 4)) {
+            return t_new; // each access counts
+        }
         let until = self.poll_horizon(s.m4, s.limit);
         if !(peripheral(a) && self.chip.read_is_pure(a, sz) && until > t_new) {
             return t_new;
@@ -2021,6 +2197,7 @@ impl<C: ArmCore> HostChip<C> {
             faults: &mut self.faults,
             touched: false,
             unclocked: self.model.unclocked,
+            bad: &mut self.bad,
             restarts: self.model.reset.is_some(),
             hung: false,
         };
@@ -2127,7 +2304,13 @@ impl<C: ArmCore> HostChip<C> {
     // TRLC-LINKS: REQ-SIM-021
     /// The core runs and is not asleep.
     fn core_runs(&self, m4: bool) -> bool {
-        self.state(m4) == CoreState::Running && !self.core(m4).sleeping()
+        self.state(m4) == CoreState::Running && !self.core(m4).sleeping() && self.clocked(m4)
+    }
+
+    // TRLC-LINKS: REQ-SIM-012, REQ-SIM-016
+    /// The M0 stands still while its branch clock is off and goes on where it was.
+    fn clocked(&self, m4: bool) -> bool {
+        m4 || self.chip.m0_clocked()
     }
 
     // TRLC-LINKS: REQ-SIM-006, REQ-SIM-021
@@ -2136,13 +2319,17 @@ impl<C: ArmCore> HostChip<C> {
     fn run_step(&mut self, until: Ps, io: &mut Io<'_>) -> bool {
         self.card_line();
         self.apply_resets();
+        self.end_hangs();
         if self.boot_due() {
             self.boot_step(io);
             return true;
         }
+        if self.restart.state_due {
+            self.record_start(io);
+        }
         let runs = (self.core_runs(true), self.core_runs(false));
         let next = self.chip.next_event();
-        let chip_next = self.next_due().map_or(until, |t| t.min(until));
+        let chip_next = self.due_with(next).map_or(until, |t| t.min(until));
         if runs == (false, false) {
             return self.idle_step((chip_next, next), until, io);
         }
@@ -2152,10 +2339,13 @@ impl<C: ArmCore> HostChip<C> {
     // TRLC-LINKS: REQ-SIM-021
     /// Bring the chip to `t` after a step that did not touch it: `next` is its next event
     /// from before the step (still current), so with nothing due by `t` only its time moves.
-    fn advance_untouched(&mut self, t: Ps, next: Option<Ps>, io: &mut Io<'_>) {
-        if !self.chip.run_idle_until(t, next) {
+    /// True if only its time moved, so that it gave out nothing either.
+    fn advance_untouched(&mut self, t: Ps, next: Option<Ps>, io: &mut Io<'_>) -> bool {
+        let idle = self.chip.run_idle_until(t, next);
+        if !idle {
             self.advance_chip(t, io);
         }
+        idle
     }
 
     // TRLC-LINKS: REQ-SIM-021
@@ -2168,11 +2358,13 @@ impl<C: ArmCore> HostChip<C> {
     ) -> bool {
         let t = chip_next.max(self.now_()).min(until);
         let t = if t <= self.now_() { until } else { t };
-        self.advance_untouched(t, next, io);
+        let idle = self.advance_untouched(t, next, io);
         self.t4 = self.t4.max(t);
         self.t0 = self.t0.max(t);
         self.sync_irqs();
-        self.emit(io);
+        if !idle {
+            self.emit(io);
+        }
         t < until
     }
 
@@ -2201,14 +2393,15 @@ impl<C: ArmCore> HostChip<C> {
         let limit = self.slice_limit(me, other_runs, chip_next.max(me + 1).min(until));
         let touched = me < until && self.run_core(m4, limit, io);
         let t = self.now_();
+        let idle = !touched && self.advance_untouched(t, next, io);
         if touched {
             self.advance_chip(t, io);
-        } else {
-            self.advance_untouched(t, next, io);
         }
         self.keep_up(runs);
         self.sync_irqs();
-        self.emit(io);
+        if !idle {
+            self.emit(io);
+        }
         self.t4.min(self.t0) < until && self.stopped().is_none()
     }
 
@@ -2561,6 +2754,9 @@ impl<C: ArmCore> Chip for HostChip<C> {
                 .unwrap()
                 .truncate(self.emmc_faults.write_log_entries);
         }
+        if let Some(t) = &self.emmc_faults.trace {
+            t.rewind();
+        }
         // the lpc43xx diagnostics sink is shared between a chip and its copies: keep only the
         // notes this copy had
         self.chip.diag().rewind(&self.diag_mark);
@@ -2569,6 +2765,11 @@ impl<C: ArmCore> Chip for HostChip<C> {
     #[cfg(feature = "snapshot")]
     fn save(&self) -> Result<Vec<u8>, String> {
         lpc43xx::diag::save_scope(|| crate::cosim::save_state(self))
+    }
+    // TRLC-LINKS: REQ-SIM-020
+    #[cfg(feature = "snapshot")]
+    fn save_text(&self) -> Result<String, String> {
+        lpc43xx::diag::save_scope(|| crate::cosim::state_text("host", self))
     }
     // TRLC-LINKS: REQ-SIM-020
     #[cfg(feature = "snapshot")]

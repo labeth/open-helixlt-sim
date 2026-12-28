@@ -7,12 +7,13 @@
 
 use super::*;
 use crate::hostmodel::{
-    is_core_register, CardLeft, Check, FirstImage, LoaderClocks, LoaderModel, ResetModel, Wdtof,
-    Word18,
+    is_core_register, BadAccess, BadSpot, CardLeft, Check, FirstImage, LoaderClocks, LoaderModel,
+    ResetModel, ScriptLoader, Wdtof, Word18,
 };
 use crate::storage;
 use lpc43xx::reset::{whole_m4, ExtReset, WdtCause};
 use lpc43xx::rgu::ResetOut;
+use lpc43xx::usb::UsbFaults;
 use std::sync::Arc;
 
 const RESET_CTRL0: u32 = 0x4005_3100;
@@ -107,6 +108,8 @@ pub(super) struct Progress {
     power_cycles: u32,
     /// The M4's cycle count at the last machine-state record.
     pub(super) dumped: Option<u64>,
+    /// An image has been started and its first instruction is next: record the state.
+    pub(super) state_due: bool,
 }
 
 /// Why the chip was reset.
@@ -166,6 +169,8 @@ pub enum CoreFault {
     /// A HardFault exception (a lockup at HardFault priority).
     HardFault,
     Lockup,
+    /// The core executes nothing for this time, then goes on where it was.
+    HangFor(Ps),
 }
 
 impl<C: ArmCore> HostChip<C> {
@@ -178,11 +183,36 @@ impl<C: ArmCore> HostChip<C> {
         }
         self.chip.set_timing(m.timing);
         self.chip.p.usb[0].refuse_flushes(m.flushes_refused);
+        let spot = |&what: &BadAccess| BadSpot {
+            what,
+            seen: 0,
+            struck: 0,
+            over: false,
+        };
+        self.bad = m.bad_accesses.iter().map(spot).collect();
         self.model = m;
+        self.break_usb0();
         self.given = given.map(Arc::new);
         if self.model.ram_seed.is_some() {
             self.fill_ram(true);
         }
+    }
+
+    // TRLC-LINKS: REQ-SIM-012, REQ-SIM-030, REQ-SIM-118
+    /// Give the chip the faults of USB0 that are in force: at the beginning and after resets.
+    fn break_usb0(&mut self) {
+        let f = self.model.usb0;
+        if !f.any() {
+            return;
+        }
+        let reset = self.m4_resets.last().copied().filter(|_| f.until_reset);
+        let goes_on = |since: Ps| reset.is_none_or(|r| r <= since);
+        self.chip.p.usb[0].set_faults(UsbFaults {
+            in_reset: f.in_reset && goes_on(0),
+            primes_stick: f.primes_stick.filter(|&t| goes_on(t)),
+        });
+        let now = self.now_();
+        self.chip.set_usb0_clock_dead(now, f.no_clock && goes_on(0));
     }
 
     // TRLC-LINKS: REQ-SIM-020, REQ-SIM-030
@@ -230,10 +260,37 @@ impl<C: ArmCore> HostChip<C> {
     // TRLC-LINKS: REQ-SIM-021
     /// The next thing to happen without a core: a chip event or a step of the loader.
     pub(super) fn next_due(&self) -> Option<Ps> {
-        let e = self.chip.next_event();
-        match self.restart.boot {
-            Some(b) => Some(e.map_or(b.at, |t| t.min(b.at))),
-            None => e,
+        self.due_with(self.chip.next_event())
+    }
+
+    // TRLC-LINKS: REQ-SIM-021, REQ-SIM-030
+    /// [`Self::next_due`] with the chip's next event.
+    pub(super) fn due_with(&self, chip: Option<Ps>) -> Option<Ps> {
+        let hang = |s| match s {
+            CoreState::HungUntil(t) => Some(t),
+            _ => None,
+        };
+        let boot = self.restart.boot.map(|b| b.at);
+        [chip, boot, hang(self.s4), hang(self.s0)]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    // TRLC-LINKS: REQ-SIM-005, REQ-SIM-023
+    /// A core whose hang ([`CoreFault::HangFor`]) is over goes on. Its time has kept up with
+    /// the chip's, its cycle counter has not.
+    pub(super) fn end_hangs(&mut self) {
+        for m4 in [true, false] {
+            let CoreState::HungUntil(end) = self.state(m4) else {
+                continue;
+            };
+            if self.core_time(m4) >= end {
+                self.set_state(m4, CoreState::Running);
+                let (core, pc, at) = (core_name(m4), self.core(m4).pc(), self.core_time(m4));
+                self.log
+                    .event(at, format!("the {core} goes on at pc={pc:#010x}"));
+            }
         }
     }
 
@@ -416,12 +473,17 @@ impl<C: ArmCore> HostChip<C> {
     /// Both cores (or the M4 alone) take reset and are held.
     fn reset_cores(&mut self, both: bool) {
         let now = self.now_();
+        self.m4_resets.push(now);
+        for b in &mut self.bad {
+            b.over |= b.what.until_reset && now > b.what.from;
+        }
         self.t4 = now;
         self.reset_core(true);
         if both {
             self.t0 = now;
             self.reset_core(false);
         }
+        self.break_usb0();
     }
 
     // TRLC-LINKS: REQ-SIM-016
@@ -488,8 +550,58 @@ impl<C: ArmCore> HostChip<C> {
             self.log.event(at, "boot ROM: from SPIFI");
             return;
         }
+        if let Some(l) = self.next_loader.take() {
+            self.model.loader = Some(*l);
+            self.script_keys.1 = self.script_keys.0.take();
+            self.log.event(at, "loader: from here on the script's");
+        }
         let at = at + self.loader().delay;
         self.restart.boot = Some(Boot { at, step: 0 });
+    }
+
+    // TRLC-LINKS: REQ-SIM-023, REQ-SIM-030
+    /// Another loader model for the starts that a later reset or power cycle leads to. Until
+    /// then nothing changes: the reset finds the unit as it is. Err: the boot ROM starts it.
+    pub fn set_next_loader(&mut self, l: ScriptLoader) -> Result<(), String> {
+        if self.spifi.is_some() {
+            return Err("a unit with a SPIFI flash has no loader model".into());
+        }
+        self.next_loader = Some(Box::new(l.model));
+        self.script_keys.0 = Some(l.keys);
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-SIM-020, REQ-SIM-030, REQ-SIM-117
+    /// Record the state of the board, the M4 being about to execute the first instruction of a
+    /// start. It does not have the loader's options, so that two loader models can be
+    /// compared by what they leave behind, nor the lines that wait to be printed.
+    pub(super) fn record_start(&mut self, io: &mut Io<'_>) {
+        self.restart.state_due = false;
+        let options = (self.model.loader.take(), self.next_loader.take());
+        let events = std::mem::take(&mut self.log.events);
+        let access = self.log.access.take();
+        let dumps = std::mem::take(&mut self.dumps);
+        let mut done = self.log.injections.clone();
+        done.retain(|i| !i.sets_the_loader());
+        let injections = std::mem::replace(&mut self.log.injections, done);
+        #[cfg(feature = "snapshot")]
+        let text = Chip::save_text(self).and_then(|t| io.board_text(t));
+        #[cfg(not(feature = "snapshot"))]
+        let text = {
+            let _ = io;
+            Err("a build without the `snapshot` feature".into())
+        };
+        (self.model.loader, self.next_loader) = options;
+        self.log.events = events;
+        self.log.access = access;
+        self.log.injections = injections;
+        self.dumps = dumps;
+        self.states.push(StartState {
+            at: self.now_(),
+            start: self.restart.starts,
+            loader: self.script_keys.1.clone(),
+            text,
+        });
     }
 
     // TRLC-LINKS: REQ-SIM-018, REQ-SIM-023
@@ -557,6 +669,10 @@ impl<C: ArmCore> HostChip<C> {
         );
         match f {
             CoreFault::Hang => self.set_state(m4, CoreState::Hung),
+            CoreFault::HangFor(t) => {
+                let end = self.core_time(m4).max(now).saturating_add(t);
+                self.set_state(m4, CoreState::HungUntil(end));
+            }
             CoreFault::Lockup => self.lockup(m4),
             CoreFault::HardFault => {
                 if self.core_mut(m4).inject_hardfault() {
@@ -606,20 +722,29 @@ impl<C: ArmCore> HostChip<C> {
         self.forget_pin_writes();
     }
 
+    // TRLC-LINKS: REQ-SIM-016, REQ-SIM-030
+    /// A reset that this run does not restart from ends the loader too: no image follows.
+    pub(super) fn stop_boot(&mut self) {
+        self.restart.boot = None;
+    }
+
     // TRLC-LINKS: REQ-SIM-030
     /// One step of the loader: a register write, or at the end the image.
     pub(super) fn boot_step(&mut self, io: &mut Io<'_>) {
         let Some(b) = self.restart.boot else { return };
         let l = self.loader();
-        if let Some(&w) = loader_writes(&l).get(b.step) {
+        let writes = loader_writes(&l);
+        if let Some(&w) = writes.get(b.step) {
             if is_core_register(w.0) {
                 self.leave_in_core(true, (w.0, w.1));
             } else {
                 self.loader_write(b.at, w);
             }
+            let step = b.step + 1;
+            let after = if step == writes.len() { l.reg_delay } else { 0 };
             self.restart.boot = Some(Boot {
-                at: b.at + w.2 * PS_PER_US,
-                step: b.step + 1,
+                at: b.at + w.2 * PS_PER_US + after,
+                step,
             });
         } else {
             self.restart.boot = None;
@@ -731,6 +856,7 @@ impl<C: ArmCore> HostChip<C> {
         if self.model.dump_starts {
             self.dump(&text);
         }
+        self.restart.state_due = self.model.state_starts;
     }
 
     // TRLC-LINKS: REQ-SIM-030
@@ -765,14 +891,18 @@ impl<C: ArmCore> HostChip<C> {
         if e.stuck_busy() || self.emmc_faults.cut || self.emmc_faults.fail_reads {
             return false;
         }
-        [0, 1].into_iter().all(|n| {
+        let was = trace::reads_for(e, Reader::Sim("blank-check"));
+        let blank = [0, 1].into_iter().all(|n| {
             let mut h = [0u8; storage::SECTOR];
             let lba = storage::partition(n).map_or(0, |p| u64::from(p.0));
             if let Some(s) = e.store(Partition::User) {
                 s.read(lba * storage::SECTOR as u64, &mut h);
             }
             !bad.contains(&lba) && (h.iter().all(|&b| b == 0) || h.iter().all(|&b| b == 0xFF))
-        })
+        });
+        trace::reads_for(e, was);
+        self.account_card(0);
+        blank
     }
 
     // TRLC-LINKS: REQ-SIM-030

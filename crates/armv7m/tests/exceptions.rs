@@ -423,6 +423,56 @@ fn disdefwbuf_makes_store_fault_precise() {
     assert_eq!(m.rd32(m.r(13) + 24), 0x202);
 }
 
+/// CCR.BFHFNMIGN at priority -1: "the processor sets the BFSR bits ... but otherwise ignores the
+/// bus fault" (B1.5.15), for loads and unbuffered stores, bit-band ones too. The fault of a
+/// buffered store is imprecise: it stays pending until FAULTMASK is clear.
+// TRLC-LINKS: REQ-SIM-004, REQ-SIM-005
+#[test]
+fn an_ignored_bus_fault_is_recorded() {
+    const PRECISE: u32 = 1 << 9 | 1 << 15;
+    // the literal of both programs is the address
+    let at = |p: &[u8], addr: u32| {
+        let mut p = p.to_vec();
+        p.splice(8.., addr.to_le_bytes());
+        p
+    };
+    let load = [0x01, 0x48, 0x01, 0x68, 0x01, 0x22, 0xfe, 0xe7]; // STORE_BAD with ldr r1,[r0]
+    let run = |prog: Vec<u8>, actlr: u32, ccr: u32| {
+        let mut m = M::m4();
+        m.load(0x200, &prog)
+            .vector(5, 0x500)
+            .load(0x500, &[0xfe, 0xe7])
+            .reset();
+        m.ppb_w(SHCSR, 1 << 17);
+        m.ppb_w(0xE000_E008, actlr);
+        m.ppb_w(0xE000_ED14, ccr);
+        m.cpu.st.faultmask = true;
+        m.cpu.step(&mut m.bus, 50);
+        m
+    };
+    for (prog, addr, fault_addr) in [
+        (&load[..], 0x5000_0000, 0x5000_0000),
+        (STORE_BAD, 0x5000_0000, 0x5000_0000),
+        (&load[..], 0x43F0_0000, 0x43F0_0000),
+        (STORE_BAD, 0x43F0_0000, 0x43F0_0000),
+    ] {
+        let mut m = run(at(prog, addr), 2, 1 << 8);
+        assert!(!m.cpu.locked_up(), "{addr:#x}");
+        assert_eq!((m.r(2), m.cpu.st.ipsr), (1, 0), "it goes on");
+        assert_eq!((m.ppb_r(CFSR), m.ppb_r(0xE000_ED38)), (PRECISE, fault_addr));
+        m.cpu.st.faultmask = false;
+        m.cpu.step(&mut m.bus, 50);
+        assert_eq!(m.cpu.st.ipsr, 0, "nothing is pending");
+        assert!(run(at(prog, addr), 2, 0).cpu.locked_up(), "without the bit");
+    }
+    let mut m = run(STORE_BAD.to_vec(), 0, 1 << 8);
+    assert_eq!((m.r(2), m.cpu.st.ipsr), (1, 0));
+    assert_eq!(m.ppb_r(CFSR), 1 << 10);
+    m.cpu.st.faultmask = false;
+    m.run_to(0x500, 50);
+    assert_eq!(m.cpu.st.ipsr, 5);
+}
+
 /// MPU: an access to a region with no access permission raises MemManage DACCVIOL with
 /// MMFAR (B3.5).
 // TRLC-LINKS: REQ-SIM-001

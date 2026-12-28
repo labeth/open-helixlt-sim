@@ -35,10 +35,8 @@ the Rust workspaces; it names the scripts that a person runs, with the reason. T
 
 ## Known to fail
 
-On 28 December 2026 these are red.
+On 28 December 2026 this is red.
 
 | Check | Where it runs | Why |
 |---|---|---|
-| `model`, validation | every push | terms and events that the catalogue does not know, requirements with more than one "shall" |
-| `model`, code health | every push | files below the floor of 10.0 |
-| `lint`, the ratchet | every push | 8 casts more than the baseline allows, 5 in `adsp2146x` and 3 in `sharc`; they came with corrections of the DSP model |
+| `model`, code health | every push | 100 findings, in 32 files below the floor of 10.0, that the committed baseline does not hold |

@@ -38,6 +38,12 @@ pub(crate) struct PcgState {
     fs_t0: [Option<Ps>; 4],
 }
 
+// TRLC-LINKS: REQ-SIM-012
+/// The letter of PCG `k` in a message: A to D.
+fn pcg_letter(k: usize) -> char {
+    (b'A'..=b'D').nth(k).map_or('?', char::from)
+}
+
 impl Adsp2146x {
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
     pub(crate) fn pcg_init(&mut self) {
@@ -102,7 +108,7 @@ impl Adsp2146x {
             if self.pcg_feeds_itself(k) {
                 self.unimpl(format!(
                     "PCG {} clocked by its own output through another PCG: no clock",
-                    (b'A' + k as u8) as char
+                    pcg_letter(k)
                 ));
                 return None;
             }
@@ -159,7 +165,7 @@ impl Adsp2146x {
         if fsdiv <= 1 {
             self.unimpl(format!(
                 "PCG {} frame sync in bypass/one-shot mode (FSxDIV = {fsdiv})",
-                (b'A' + k as u8) as char
+                pcg_letter(k)
             ));
             return None;
         }
@@ -200,7 +206,7 @@ impl Adsp2146x {
             None => {
                 self.unimpl(format!(
                     "PCG {} synchronized to PCG_SYNC_CLK from a source without a modelled clock",
-                    (b'A' + k as u8) as char
+                    pcg_letter(k)
                 ));
                 self.now + lat
             }
@@ -278,7 +284,7 @@ impl Adsp2146x {
         if en_before & (ENCLK | ENFS) != 0 && changed {
             self.info(format!(
                 "PCG {} divisors changed while enabled (HWR 15-20)",
-                (b'A' + k as u8) as char
+                pcg_letter(k)
             ));
         }
         self.clock_tree_changed(link);

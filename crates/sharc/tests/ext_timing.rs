@@ -177,9 +177,9 @@ fn undefined_opcode_pays_its_external_fetch() {
     let cycles = |word: u64| {
         let mut s = machine(&[]);
         s.side.ext = Some(Box::new(Ddr2X16::default()));
-        for (k, w) in [word, 0].into_iter().enumerate() {
+        for (k, w) in (0u32..).zip([word, 0]) {
             for n in 0..3u32 {
-                let a = 3 * (EXT + k as u32) + n;
+                let a = 3 * (EXT + k) + n;
                 let e = s.side.ext.as_mut().unwrap();
                 e.write(a, Width::W16, (w >> (16 * n)) & 0xFFFF);
             }

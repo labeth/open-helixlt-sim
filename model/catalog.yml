@@ -216,8 +216,8 @@ catalog:
     definition: A peripheral interrupt source, or software through SEC_RAISE, asserts an input of the system event
       controller.
   - id: EVT-HOST-CHIP-RESET
-    name: the firmware resets the host chip in a run that asks for restarts
-    definition: The watchdog or a write to the reset unit or to AIRCR, in a run with --chip-restarts.
+    name: the host chip is reset in a run that asks for restarts
+    definition: The watchdog, a write to the reset unit or to AIRCR, a line of the script or a power cycle, in a run with --chip-restarts.
   - id: EVT-PIN-LIST-GIVEN
     name: a run is given a list of allowed pins
     definition: The CLI starts a run with --driven-pins and a file.
@@ -230,8 +230,11 @@ catalog:
     name: a run starts
     definition: A run starts.
   - id: EVT-EMMC-FAULT-GIVEN
-    name: a run is given a fault of an eMMC sector
-    definition: A run is given a fault of an eMMC sector.
+    name: a run is given a fault of the eMMC
+    definition: A run is given a fault of the eMMC, of a host core or of the USB port.
+  - id: EVT-VERDICT-LIMITED
+    name: a verdict rule is limited in time
+    definition: A rule for the verdict of a run counts only what comes since or before a milestone, or what happens in the present start.
   features:
   - id: FEAT-INSN-TRACE
     name: instruction tracing is enabled for a core

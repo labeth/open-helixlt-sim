@@ -503,6 +503,11 @@ impl Adsp2146x {
             }
             if let Some((_, per)) = self.src_in_timing(k) {
                 let x = &mut self.asrc.src[k];
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "whole and positive: 4096 periods of a running input clock, far below 2^53 ps"
+                )]
                 let end = x.enabled_at + (4096.0 * per).ceil() as Ps;
                 x.mute_ev = Some(self.sched.at(end, Ev::SrcMute(k as u8)));
             }

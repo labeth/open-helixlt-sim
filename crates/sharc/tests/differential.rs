@@ -414,7 +414,7 @@ impl Gen<'_> {
             self.push_gap(gap);
         } else {
             let m = small(self.r, 16);
-            let v = self.r.next() as u32;
+            let v = self.r.pick::<u32>(1 << 32);
             let gap = self.r.pick::<usize>(4);
             let t = to(self, 3 + gap);
             self.push(li(Ureg::m(m), v));
@@ -437,7 +437,7 @@ impl Gen<'_> {
     /// Two data register loads: the immediate of one of them is an aligned 32-bit word.
     fn patch_targets(&mut self) {
         for _ in 0..2 {
-            let (k, v) = (small(self.r, 16), self.r.next() as u32);
+            let (k, v) = (small(self.r, 16), self.r.pick::<u32>(1 << 32));
             self.push(li(Ureg::r(k), v));
         }
     }

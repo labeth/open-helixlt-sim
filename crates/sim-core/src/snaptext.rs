@@ -212,7 +212,6 @@ impl List<'_> {
 
 macro_rules! numbers {
     ($($f:ident $t:ty),*) => {$(
-        // TRLC-LINKS: REQ-SIM-020
         fn $f(self, v: $t) -> R {
             self.num(i128::from(v))
         }
@@ -348,11 +347,9 @@ macro_rules! lists {
         impl ser::$t for List<'_> {
             type Ok = ();
             type Error = Error;
-            // TRLC-LINKS: REQ-SIM-020
             fn $f<T: Serialize + ?Sized>(&mut self, v: &T) -> R {
                 self.put(v)
             }
-            // TRLC-LINKS: REQ-SIM-020
             fn end(self) -> R {
                 self.done()
             }
@@ -367,12 +364,10 @@ macro_rules! structs {
         impl ser::$t for Parts<'_> {
             type Ok = ();
             type Error = Error;
-            // TRLC-LINKS: REQ-SIM-020
             fn serialize_field<T: Serialize + ?Sized>(&mut self, k: &'static str, v: &T) -> R {
                 self.is_empty = false;
                 self.w.part(format_args!(".{k}"), v)
             }
-            // TRLC-LINKS: REQ-SIM-020
             fn end(self) -> R {
                 self.done()
             }

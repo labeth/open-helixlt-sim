@@ -1125,8 +1125,8 @@ requirements:
 - id: REQ-SIM-110
   title: Pins the software drives
   text: When a run is given a list of allowed pins, the simulator shall report every pin that the software of a chip
-    drives at any time and that is not listed, is listed as a guess or as driven by the board, or is driven by the board too, and end the run
-    with an error; where asked, it shall also report each write of the host that drives or reconfigures a pin of unknown role, a SPIFI pin or
+    drives at any time and that is not listed, is listed as a guess or as driven by the board, or is driven by the board too, end the run
+    with an error, and where asked report each write of the host that drives or reconfigures a pin of unknown role, a SPIFI pin or
     GPIO0[11], with its initiator, instruction address and time.
   status: verified
   realizes:
@@ -1188,8 +1188,8 @@ requirements:
   title: Starts after a reset of the host chip
   text: When the host chip is reset in a run that asks for restarts, by its watchdog, by its software, by a line of the script or by a
     power cycle, the simulator shall reset the blocks that the manual names for that reset, start a host image again through the
-    model of the resident loader, and report the cause, the watchdog's flag and the image. Where the manual or the
-    specification leaves the behaviour open, the user shall choose it.
+    model of the resident loader, and report the cause, the watchdog's flag and the image, as the user chooses where the manual or the
+    specification leaves the behaviour open.
   status: implemented
   realizes:
   - CAP-SIM-CONFIDENCE
@@ -1203,7 +1203,7 @@ requirements:
     clock; each loss and each rule of a reset; what RAM holds at power-on; the loader''s first copy, checks, fallback, a copy that
     the card cannot read, and what it leaves behind: clocks, registers, interrupts of both cores, a running watchdog. A run resumed from a snapshot with other choices is refused. The open points are in
     docs/open-questions.md (lpc43xx, board).'
-  notes: 'The text is of 2026-12-27, wider than the first one, and not yet approved.'
+  notes: 'The text is of 2026-12-28, wider than the first one, and not yet approved.'
 - id: REQ-SIM-118
   title: Faults on demand
   text: When a run is given a fault of the eMMC (at a sector, at the N-th access or at a command, in a bus mode, or busy without end), of a
@@ -1232,11 +1232,10 @@ requirements:
     not yet approved.'
 - id: REQ-SIM-119
   title: Which program a watched address belongs to
-  text: When a verdict rule limits a watched address or a USB event to what comes since or before a milestone, the simulator shall
-    count only executions and events after, or before, the execution of the milestone's address in the present start of the
-    host chip, ordered by their simulated time, and shall begin again at every start; the same holds for a rule on a milestone that
-    does not happen within a time since another one. When a recovery rule is limited to the present start, the simulator shall
-    judge it by the milestones that happen in that start alone.
+  text: When a verdict rule is limited in time, the simulator shall count for a watched address, a USB
+    event or a milestone that does not happen within a time since another one only what comes after, or before, the execution of the
+    limiting milestone's address in the present start of the host chip, ordered by simulated time and begun again at every start, and
+    judge a recovery by the milestones of the present start alone.
   status: implemented
   realizes:
   - CAP-SIM-CONFIDENCE
@@ -1248,7 +1247,7 @@ requirements:
   verificationCriteria: 'Tests of both words, across a reset of a running board, with the milestone and the address in one step and at one
     time, with the number and the time of a condition, with either core, with USB events and a time without one, with a milestone that does not happen again since another one, with a recovery that another program of an earlier start does not prevent, for each kind of rule; an unknown milestone, one with
     another condition than a plain address, and one with such a limit of its own are refused, also a run from a snapshot.'
-  notes: 'Two programs that lie at the same addresses must not be taken for each other. The text is of 2026-12-27 and not yet approved.'
+  notes: 'Two programs that lie at the same addresses must not be taken for each other. The text is of 2026-12-28 and not yet approved.'
 - id: REQ-SIM-090
   title: Assembler and disassembler
   text: The simulator shall provide a SHARC disassembler and an assembler that accept the syntax of the Programming

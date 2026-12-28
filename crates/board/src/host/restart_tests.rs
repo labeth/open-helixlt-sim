@@ -34,25 +34,30 @@ struct Asm {
 }
 
 impl Asm {
+    // TRLC-LINKS: REQ-SIM-016
     fn raw(mut self, h: &[u16]) -> Self {
         self.code.extend_from_slice(h);
         self
     }
+    // TRLC-LINKS: REQ-SIM-016
     fn lit(mut self, r: u16, v: u32) -> Self {
         self.pool_words.push((self.code.len(), r, v));
         self.code.push(0);
         self
     }
     /// `[addr] = v` (r0, r1).
+    // TRLC-LINKS: REQ-SIM-016
     fn store(self, addr: u32, v: u32) -> Self {
         self.lit(0, addr).lit(1, v).raw(&[0x6001])
     }
     /// Read `addr` (r0, r1).
+    // TRLC-LINKS: REQ-SIM-007
     fn load(self, addr: u32) -> Self {
         self.lit(0, addr).raw(&[0x6801])
     }
     /// Record MOD of this start and count it; the program hangs once `n` starts happened
     /// before this one.
+    // TRLC-LINKS: REQ-SIM-016
     fn start(self, n: u16) -> Self {
         self.lit(2, COUNT)
             .raw(&[0x6813]) // ldr r3,[r2]
@@ -63,10 +68,12 @@ impl Asm {
             .raw(&[0x2B00 | n, 0xDB00, 0xE7FE]) // cmp r3,#n; blt .+4; b .
     }
     /// Three cycles of the watchdog's clock (UM10503 §37.6).
+    // TRLC-LINKS: REQ-SIM-007
     fn wait_for_watchdog(self) -> Self {
         self.raw(&[0xBF00; 80])
     }
     /// A watchdog of about 1 ms, reset mode (UM10503 §37.7.1, §37.7.3).
+    // TRLC-LINKS: REQ-SIM-016
     fn watchdog(self) -> Self {
         self.store(WWDT + 4, 3000)
             .store(WWDT, 3)
@@ -74,11 +81,13 @@ impl Asm {
             .store(WWDT + 8, 0xAA)
             .store(WWDT + 8, 0x55)
     }
+    // TRLC-LINKS: REQ-SIM-016
     fn hang(self) -> Self {
         self.raw(&[0xE7FE])
     }
     /// The program at `base`, with a vector table: stack, reset, HardFault (records and
     /// hangs).
+    // TRLC-LINKS: REQ-SIM-016
     fn image(self, base: u32) -> LoadImage {
         let handler = Asm::default().store(FAULTED, 1).hang().bytes();
         let entry = base + 0x40 + handler.len() as u32;
@@ -98,6 +107,7 @@ impl Asm {
             sp: None,
         }
     }
+    // TRLC-LINKS: REQ-SIM-117
     fn bytes(mut self) -> Vec<u8> {
         if self.code.len() % 2 == 1 {
             self.code.push(0xBF00);
@@ -115,12 +125,14 @@ impl Asm {
 }
 
 /// A program with its vector table in use.
+// TRLC-LINKS: REQ-SIM-016
 fn program() -> Asm {
     Asm::default().store(0xE000_ED08, 0x1000_0000)
 }
 
 type Host = HostChip<Armv7mCore>;
 
+// TRLC-LINKS: REQ-SIM-016
 fn bare() -> Host {
     HostChip::new(
         Lpc4350::new(ExtClocks::default()),
@@ -133,6 +145,7 @@ fn bare() -> Host {
 }
 
 /// Restarts with the `rules` and what a reset `loses`.
+// TRLC-LINKS: REQ-SIM-016
 fn restarting(rules: &str, loses: &str) -> HostModel {
     HostModel {
         reset: Some(ResetModel::parse(16, loses, rules).unwrap()),
@@ -146,36 +159,44 @@ struct Rig {
 }
 
 impl Rig {
+    // TRLC-LINKS: REQ-SIM-016
     fn of(h: Host) -> Self {
         let mut b = Board::new();
         let id = b.add(Box::new(h));
         Rig { b, id }
     }
     /// `prog` as the given image, started by the loader model `m`.
+    // TRLC-LINKS: REQ-SIM-016
     fn new(prog: Asm, m: HostModel) -> Self {
         let mut h = bare();
         h.set_model(m, Some(prog.image(0x1000_0000)));
         h.start_by_loader();
         Self::of(h)
     }
+    // TRLC-LINKS: REQ-SIM-016
     fn run(&mut self, ms: u64) -> &mut Self {
         let t = self.b.now() + ms * PS_PER_MS;
         self.b.run_until(t);
         self
     }
+    // TRLC-LINKS: REQ-SIM-016
     fn h(&mut self) -> &mut Host {
         self.b.get_mut(self.id).unwrap()
     }
+    // TRLC-LINKS: REQ-SIM-016
     fn word(&mut self, a: u32) -> u32 {
         self.h().mem.read32(a).unwrap()
     }
+    // TRLC-LINKS: REQ-SIM-016
     fn events(&mut self) -> Vec<String> {
         let e = self.h().log.events.iter();
         e.map(|e| e.1.clone()).collect()
     }
+    // TRLC-LINKS: REQ-SIM-016
     fn has(&mut self, text: &str) -> usize {
         self.events().iter().filter(|e| e.contains(text)).count()
     }
+    // TRLC-LINKS: REQ-SIM-018
     fn card<R>(&mut self, f: impl FnOnce(&mut dyn SdCard) -> R) -> R {
         let id = self.id;
         self.b.with_chip(id, |c, io| {
@@ -484,6 +505,7 @@ const ENDPTPRIME: u32 = 0x4000_61B0;
 const USB0: &str = "0x40006000+0x1000";
 
 /// Restarts, and accesses that go wrong.
+// TRLC-LINKS: REQ-SIM-007
 fn bad(what: &[&str]) -> HostModel {
     HostModel {
         bad_accesses: what.iter().map(|w| BadAccess::parse(w).unwrap()).collect(),
@@ -659,6 +681,7 @@ fn a_dead_block_stops_only_the_core_that_asks() {
 }
 
 /// The options of a USB0 with `faults`, and restarts.
+// TRLC-LINKS: REQ-SIM-012
 fn usb0(faults: &str) -> HostModel {
     HostModel {
         usb0: Usb0Faults::parse(faults).unwrap(),
@@ -890,6 +913,7 @@ fn a_core_hangs_for_a_time() {
 // ---- the loader
 
 /// A card with host copies 0 and 1; each copy stores its number + 1 at COUNT.
+// TRLC-LINKS: REQ-SIM-005
 fn card_with_copies() -> Emmc {
     use devices::emmc::{EmmcConfig, EmmcTiming};
     let mut cfg = EmmcConfig::new(crate::storage::DEFAULT_SECTORS * 512);
@@ -912,6 +936,7 @@ fn card_with_copies() -> Emmc {
 }
 
 /// Which copy runs with the loader options `l` on a card changed by `f`; its events.
+// TRLC-LINKS: REQ-SIM-030
 fn started_copy(l: &str, f: impl FnOnce(&mut Emmc)) -> (u32, Rig) {
     let mut h = bare();
     let mut e = card_with_copies();
@@ -1027,6 +1052,7 @@ fn loader_leaves_its_marks() {
 }
 
 /// Give the card of `r` the fault of the script line `emmc LINE`.
+// TRLC-LINKS: REQ-SIM-018
 fn give(e: &mut Emmc, line: &str) {
     let action = crate::script::parse(&format!("0 emmc {line}")).unwrap();
     let crate::script::Action::Emmc(crate::script::EmmcFault::Sector(f)) = action[0].action else {
@@ -1214,6 +1240,7 @@ fn scripted_faults_meet_the_loader_of_a_restart() {
 }
 
 /// The word at `a` of the M4's or the M0's own registers.
+// TRLC-LINKS: REQ-SIM-004
 fn own(r: &mut Rig, m4: bool, a: u32) -> u32 {
     let mut fake = Vec::new();
     let h = r.h();
@@ -1584,6 +1611,7 @@ fn loader_that_needs_a_power_cycle() {
 // ---- the card
 
 /// The card brought to the transfer state by the loader model, and a time after that.
+// TRLC-LINKS: REQ-SIM-018
 fn card_rig(faults: &[&str]) -> (Rig, Ps) {
     let (_, mut r) = started_copy("card=transfer", |_| {});
     let card = r.h().emmc.as_mut().unwrap();
@@ -1599,6 +1627,7 @@ fn card_rig(faults: &[&str]) -> (Rig, Ps) {
     (r, t)
 }
 
+// TRLC-LINKS: REQ-SIM-018
 fn status(c: &mut dyn SdCard, t: Ps) -> u32 {
     match c.command(t, 13, 1 << 16).resp {
         sim_core::sd::SdResponse::R48(v) => v,
@@ -1607,11 +1636,13 @@ fn status(c: &mut dyn SdCard, t: Ps) -> u32 {
 }
 
 /// A file of its own for a trace of the card, and what is in it.
+// TRLC-LINKS: REQ-SIM-030
 fn trace_file(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("board-card-trace-{}-{name}", std::process::id()))
 }
 
 /// Trace the card from now on.
+// TRLC-LINKS: REQ-SIM-018
 fn trace(r: &mut Rig, p: &std::path::Path, why: Option<&'static str>) {
     let h = r.h();
     h.emmc.as_mut().unwrap().account_reads(Some("other"));
@@ -1619,6 +1650,7 @@ fn trace(r: &mut Rig, p: &std::path::Path, why: Option<&'static str>) {
 }
 
 /// End the trace of the card; its lines (without the head) and why it is not complete.
+// TRLC-LINKS: REQ-SIM-030
 fn traced(r: &mut Rig, p: &std::path::Path) -> (Vec<String>, Option<&'static str>) {
     r.h().account_card(0);
     let t = r.h().emmc_faults.trace.take().unwrap();
@@ -1931,6 +1963,7 @@ fn card_faults() {
 }
 
 /// STATUS.DATA_BUSY of the SD/MMC controller (UM10503 Table 373).
+// TRLC-LINKS: REQ-SIM-018
 fn sdmmc_busy(r: &mut Rig) -> bool {
     let h = r.h();
     let a = Access::m4(h.chip.now());
@@ -2070,18 +2103,21 @@ fn accesses_to_nonvolatile_memory_are_logged() {
 }
 
 /// The SCU's register of pin `name`.
+// TRLC-LINKS: REQ-SIM-041
 fn sfs(name: &str) -> u32 {
     let id = pins::pin(name).unwrap();
     0x4008_6000 + u32::from(pins::def(id).scu_off)
 }
 
 /// GPIO port `n`'s DIR, SET and CLR (UM10503 Tables 258, 262, 263).
+// TRLC-LINKS: REQ-SIM-041
 fn gpio(n: u32) -> [u32; 3] {
     [0x2000, 0x2200, 0x2280].map(|r| 0x400F_4000 + r + 4 * n)
 }
 
 impl Asm {
     /// The GPDMA writes the word `v` to `to` (channel 0, destination by AHB master 1).
+    // TRLC-LINKS: REQ-SIM-041
     fn dma(self, to: u32, v: u32) -> Self {
         self.store(0x4005_1000 + 0x440, 1) // its clock on
             .store(0x4000_2030, 1) // CONFIG: enable
@@ -2094,6 +2130,7 @@ impl Asm {
 }
 
 /// `m4` starts and releases an M0 that runs `m0`; what the host recorded with `known` pins.
+// TRLC-LINKS: REQ-SIM-008
 fn recorded((m4, m0): (Asm, Asm), known: Option<&[&str]>) -> Rig {
     let mut img = m4
         .store(0x4004_3404, 0x2000_0000) // M0APPMEMMAP
@@ -2244,6 +2281,7 @@ fn a_clean_run_has_no_pin_events() {
 }
 
 /// Carry out a card or core fault as [`crate::helix::HelixBoard::apply`] does.
+// TRLC-LINKS: REQ-SIM-018
 fn ask(r: &mut Rig, line: &str) {
     use crate::script::{Action, EmmcFault as F};
     let mut steps = crate::script::parse(&format!("0 {line}")).unwrap();
@@ -2371,6 +2409,7 @@ mod counted {
     const WDEN: u32 = 1;
 
     /// Adds one to COUNTER, writes the word at NOTE there again from local SRAM, then writes `value` to `reg`.
+    // TRLC-LINKS: REQ-SIM-016
     fn image((reg, value): (u32, u32)) -> LoadImage {
         let code: [u16; 14] = [
             0x4806, // ldr r0, =COUNTER
@@ -2408,6 +2447,7 @@ mod counted {
     const CORE_ONLY: (u32, u32) = (0xE000_ED0C, 0x05FA_0004);
 
     /// Starts that ran, the word that the last one found in local SRAM, and the watchdog's mode register.
+    // TRLC-LINKS: REQ-SIM-016
     fn run(reset: (u32, u32), left: u32, loses: &str) -> [u32; 4] {
         let m4 = Armv7mCore::new(crate::assemble::m4_config());
         let m0 = Armv7mCore::new(crate::assemble::m0_config());

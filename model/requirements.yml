@@ -1141,7 +1141,7 @@ requirements:
     port drives through the reset values of the routing registers, of a panel pin and of a wire that two chips drive.
     A chip without a driven pin is an error, unless the list allows it none. For single writes, each of the three kinds,
     from both cores and the DMA, and a run without such a write that reports none.
-  notes: 'The part on single writes is of 2026-12-27 and not yet approved.'
+  notes: 'The part on single writes is of 2026-12-27. AI approved: claude-opus-5-6 2026-12-28.'
 - id: REQ-SIM-111
   title: No directory of the building computer in a program
   text: The simulator shall provide a release build whose programs hold no name of the home directory, of cargo's
@@ -1203,7 +1203,7 @@ requirements:
     clock; each loss and each rule of a reset; what RAM holds at power-on; the loader''s first copy, checks, fallback, a copy that
     the card cannot read, and what it leaves behind: clocks, registers, interrupts of both cores, a running watchdog. A run resumed from a snapshot with other choices is refused. The open points are in
     docs/open-questions.md (lpc43xx, board).'
-  notes: 'The text is of 2026-12-28, wider than the first one, and not yet approved.'
+  notes: 'The text is of 2026-12-28, wider than the first one. AI approved: claude-opus-5-6 2026-12-28.'
 - id: REQ-SIM-118
   title: Faults on demand
   text: When a run is given a fault of the eMMC (at a sector, at the N-th access or at a command, in a bus mode, or busy without end), of a
@@ -1228,8 +1228,7 @@ requirements:
     it was stored or lost, of a card that stays busy over a chip reset until its power is cut, of bus modes that carry no data, of
     hang, fault and lockup of either core, and of the USB port events with and without a device, also with --usbip. For the account
     at the end: faults that strike, strike too seldom, never strike or are not reached, and a run without faults that prints nothing.'
-  notes: 'AI approved: claude-opus-5-6 2026-12-25, for the first text on the faults of one sector. The text of 2026-12-27 is
-    not yet approved.'
+  notes: 'The first text spoke of the faults of one sector. AI approved: claude-opus-5-6 2026-12-28.'
 - id: REQ-SIM-119
   title: Which program a watched address belongs to
   text: When a verdict rule is limited in time, the simulator shall count for a watched address, a USB
@@ -1247,7 +1246,7 @@ requirements:
   verificationCriteria: 'Tests of both words, across a reset of a running board, with the milestone and the address in one step and at one
     time, with the number and the time of a condition, with either core, with USB events and a time without one, with a milestone that does not happen again since another one, with a recovery that another program of an earlier start does not prevent, for each kind of rule; an unknown milestone, one with
     another condition than a plain address, and one with such a limit of its own are refused, also a run from a snapshot.'
-  notes: 'Two programs that lie at the same addresses must not be taken for each other. The text is of 2026-12-28 and not yet approved.'
+  notes: 'Two programs that lie at the same addresses must not be taken for each other. The text is of 2026-12-28. AI approved: claude-opus-5-6 2026-12-28.'
 - id: REQ-SIM-090
   title: Assembler and disassembler
   text: The simulator shall provide a SHARC disassembler and an assembler that accept the syntax of the Programming

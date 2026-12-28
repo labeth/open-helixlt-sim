@@ -29,9 +29,10 @@ env:
   TOOLCHAIN_REF: 547b370b4e40e6430ab525c48f5593e1f8d9fbfc
   DENY_VERSION: '0.22.3'          # cargo-deny; the place of --config differs between versions
   KANI_VERSION: '0.68.0'          # kani-verifier; engkani record reads this version's output
+# The runners' system has its version named: gcc, clang-tidy and cppcheck come with it, and each version reports other things.
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
@@ -96,7 +97,7 @@ jobs:
   lint:
     # The scripts/lint.sh steps not run above: the lint ratchet (lint-ratchet.toml), unused
     # dependencies, spelling, shell, Python and workflow checks (docs/static-analysis.md).
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
@@ -157,7 +158,7 @@ jobs:
     # weekly and manual only
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     # Undefined-behaviour check of the unsafe code Miri can run (scripts/miri.sh); ~40 min.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
@@ -204,7 +205,7 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     # Smoke run of every cargo-fuzz target in fuzz/ (60 s each); longer runs are local
     # (scripts/fuzz.sh 3600). A crash uploads its input as an artifact.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
@@ -256,7 +257,7 @@ jobs:
     # weekly and manual only
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     # Line coverage per crate (cargo-llvm-cov): a report in the job summary, not a gate.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
@@ -310,7 +311,7 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     # Kani proofs (scripts/kani.sh): runs every harness and checks that the committed run record
     # model/generated/kani/results.json is the one this run produces.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
@@ -356,7 +357,7 @@ jobs:
         run: scripts/kani.sh --check
 
   deny:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
@@ -402,7 +403,7 @@ jobs:
           done
 
   model:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5

@@ -1,0 +1,20 @@
+[package]
+name = "lpc43xx"
+description = "NXP LPC4350 on-chip peripherals (UM10503) for the Helix LT simulator"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+sim-core = { path = "../sim-core" }
+
+[dev-dependencies]
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+
+[features]
+# Serialisable state (serde derives) for snapshots to file.
+snapshot = ["dep:serde", "sim-core/snapshot"]
+
+[lints]
+workspace = true

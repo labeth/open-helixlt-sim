@@ -1,0 +1,778 @@
+<!doctype html>
+<!-- ENGMODEL-OWNER-UNIT: FU-CLI -->
+<!-- The simulator's web front end (served by helixlt-sim --web). Self-contained: no external
+     scripts, fonts or images; the unit is drawn from plain HTML/CSS shapes. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unit Front End</title>
+<style>
+:root {
+  --bg: #15171a; --panel: #202328; --chassis: #2b2f35; --edge: #3a3f47; --ink: #e6e8eb;
+  --dim: #9aa1ab; --accent: #4fa3ff; --ok: #3ccf6e; --warn: #f0b43c; --bad: #ff5a5a;
+  --key: #f4f4f4; --keyb: #1c1c1c;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.35 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 14px;
+  background: var(--panel); border-bottom: 1px solid var(--edge); position: sticky; top: 0; z-index: 5; }
+header h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 600; }
+.chip { padding: 2px 8px; border-radius: 10px; background: #2d3138; color: var(--dim); white-space: nowrap; }
+.chip b { color: var(--ink); font-weight: 600; }
+.ok { color: var(--ok) !important; } .warn { color: var(--warn) !important; } .bad { color: var(--bad) !important; }
+button, select, input[type=file] { font: inherit; color: var(--ink); background: #333841; border: 1px solid #4a505a;
+  border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+button:hover { background: #3c424c; } button.on { background: #24518a; border-color: var(--accent); }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; padding: 14px; }
+@media (max-width: 1250px) { main { grid-template-columns: minmax(0, 1fr); } }
+/* ---- the unit: drawn to scale (529 x 301 mm top view), positions in mm via place() ---- */
+.unitwrap { container-type: inline-size; }
+.unit { position: relative; width: 100%; aspect-ratio: 529 / 301; user-select: none; touch-action: none;
+  background: linear-gradient(170deg, #34383e, #24272b 60%, #1f2124); border-radius: 1.6cqw;
+  box-shadow: inset 0 0 0 .25cqw #454a51, 0 .6cqw 1.6cqw #0008; }
+.unit > * { position: absolute; }
+.unit .deck { border-radius: 1cqw; background: #1b1d20; box-shadow: inset 0 0 0 .15cqw #3a3e44; }
+.lcdwrap { background: #000; border-radius: .5cqw; box-shadow: 0 0 0 .5cqw #0c0d0e, 0 0 0 .62cqw #3a3e44; }
+#lcd { display: block; width: 100%; height: 100%; background: #000; }
+.btn { background: linear-gradient(#4a4f57, #34383e); border-radius: .5cqw; display: flex; align-items: center;
+  justify-content: center; font-size: 1.05cqw; letter-spacing: .05em; cursor: pointer; color: #d9dce0;
+  box-shadow: 0 .15cqw 0 #15171a, inset 0 0 0 .1cqw #5d636c; }
+.btn.down, .btn:active { transform: translateY(.12cqw); box-shadow: 0 .03cqw 0 #15171a, inset 0 0 0 .1cqw #7aa7e0; background: #5a616b; }
+.btn.round { border-radius: 50%; }
+.joy { border-radius: 50%; background: radial-gradient(circle at 45% 40%, #6d737c, #2c3035 70%); cursor: grab;
+  box-shadow: 0 0 0 .4cqw #15171a, 0 0 0 .55cqw #44494f; display: grid; place-items: center; font-size: 1cqw; color: #9aa1ab; }
+.joy.down { box-shadow: 0 0 0 .4cqw #15171a, 0 0 0 .55cqw var(--accent); }
+.knob { border-radius: 50%; background: radial-gradient(circle at 40% 35%, #70767f, #2b2f35 70%); cursor: grab;
+  box-shadow: 0 0 0 .3cqw #121315, 0 .2cqw .5cqw #000a; }
+.knob::after { content: ""; position: absolute; left: 50%; top: 7%; width: 7%; height: 32%; background: #e8e8e8;
+  border-radius: .2cqw; transform-origin: 50% 133%; transform: translateX(-50%) rotate(var(--a, 0deg)); }
+.knob.down { box-shadow: 0 0 0 .3cqw var(--accent); }
+.fs { border-radius: 50%; display: grid; place-items: center; cursor: pointer; background: #131416;
+  box-shadow: 0 0 0 .55cqw var(--led, #2a2d31), 0 0 1.8cqw .3cqw var(--glow, transparent); }
+.fs .cap { width: 70%; height: 70%; border-radius: 50%; background: radial-gradient(circle at 40% 32%, #d3d7dd, #747a83 72%, #50555c);
+  box-shadow: 0 .25cqw .4cqw #000c; }
+.fs.down .cap { transform: scale(.93); background: radial-gradient(circle at 40% 32%, #b4b9c0, #5b6068 72%); }
+.fs.touch { outline: .2cqw dashed #7fb6ff; outline-offset: .5cqw; }
+.lbl { font-size: .95cqw; color: #8c939c; text-align: center; pointer-events: none; white-space: nowrap; }
+.keyhint { font-size: .8cqw; color: #6f7782; pointer-events: none; text-align: center; }
+.unit.nokeys .keyhint { display: none; }
+.pedal { border-radius: 1.2cqw; background: #151618; box-shadow: inset 0 0 0 .2cqw #3a3e44; cursor: ns-resize; touch-action: none; overflow: hidden; }
+.pedal .tread { position: absolute; left: 6%; right: 6%; border-radius: .8cqw; transform-origin: 50% 100%;
+  background: repeating-linear-gradient(0deg, #3b3f46 0 .55cqw, #272a2f .55cqw 1.1cqw); box-shadow: inset 0 0 0 .15cqw #5a5f66; }
+.pedal .val { position: absolute; bottom: 1.5%; width: 100%; text-align: center; font-size: 1cqw; color: #9aa1ab; }
+.toe { border-radius: .6cqw; }
+.toe.down { box-shadow: 0 0 0 .25cqw var(--accent); }
+.spares { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin-top: 10px; font-size: 12px; color: var(--dim); }
+.spares .btn, .spares .knob { position: relative; }
+.spares input[type=range] { width: 120px; }
+.lcdbig { margin-top: 10px; display: none; } .lcdbig.on { display: block; }
+.lcdbig canvas { width: 100%; max-width: 800px; aspect-ratio: 5 / 3; background: #000; border-radius: 6px; }
+/* ---- side panel ---- */
+aside { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--edge); border-radius: 10px; padding: 10px 12px; }
+.card h2 { font-size: 13px; margin: 0 0 8px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+.row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 6px 0; }
+.row label { color: var(--dim); }
+.tabs { display: flex; gap: 4px; }
+.meter { height: 8px; width: 120px; background: #111; border-radius: 4px; overflow: hidden; }
+.meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .08s; }
+.piano { position: relative; height: 110px; margin-top: 8px; touch-action: none; user-select: none; }
+.piano .w, .piano .b { position: absolute; top: 0; border: 1px solid #555; border-radius: 0 0 4px 4px; cursor: pointer; }
+.piano .w { background: var(--key); height: 100%; z-index: 1; }
+.piano .b { background: var(--keyb); height: 62%; z-index: 2; }
+.piano .down.w { background: #9cc7ff; } .piano .down.b { background: #3b6aa8; }
+.piano span { position: absolute; bottom: 3px; width: 100%; text-align: center; font-size: 9px; color: #777; }
+.piano .b span { color: #aaa; }
+.chords { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.chords button { padding: 4px 0; }
+pre, .mon { background: #0f1113; border: 1px solid #2a2e33; border-radius: 6px; height: 200px; overflow: auto;
+  margin: 6px 0 0; padding: 6px; font: 11px/1.35 ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; }
+table.keys { border-collapse: collapse; width: 100%; font-size: 12px; }
+table.keys td { padding: 2px 4px; border-bottom: 1px solid #2a2e33; vertical-align: top; }
+table.keys td:first-child { color: var(--accent); white-space: nowrap; font-family: ui-monospace, monospace; }
+#modeflag { font-weight: 600; }
+.hidden { display: none !important; }
+.note { color: var(--dim); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Unit front end</h1>
+  <span class="chip" id="mode" title="what runs behind this page">–</span>
+  <span class="chip" id="conn">connecting…</span>
+  <span class="chip"><span id="tlabel">sim</span> <b id="simt">–</b> s</span>
+  <span class="chip">wall <b id="wallt">–</b> s</span>
+  <span class="chip" title="simulated seconds per wall second, last 1.5 s">speed <b id="ratio">–</b></span>
+  <button id="pause" title="Pause / run the simulation">Pause</button>
+  <button id="throttle" class="on" title="Never run ahead of real time">Real-time cap</button>
+  <span class="chip" id="dspflag">–</span>
+  <span class="chip" title="Main/phones output in the browser">audio <b id="astate">off</b></span>
+  <select id="osel" title="Which output to hear"><option value="0">Main L/R</option><option value="1">Phones L/R</option></select>
+  <input id="vol" type="range" min="0" max="1" step="0.01" value="0.8" title="Volume" style="width:90px">
+  <button id="mute" title="Mute">Mute</button>
+  <span class="chip" id="modeflag" title="` (backquote) switches">keys: panel</span>
+</header>
+<main>
+<section>
+  <div class="unitwrap"><div class="unit" id="unit"><canvas id="lcd" width="800" height="480"></canvas></div></div>
+  <div class="spares">
+    <span>Not on the top panel:</span>
+    <span>EXP 2 jack <input type="range" id="exp2" min="0" max="1" step="0.01" value="0"> <span id="e2v">0%</span></span>
+    <span>EXP 3 jack <input type="range" id="exp3" min="0" max="1" step="0.01" value="0"> <span id="e3v">0%</span></span>
+    <span id="spare"></span>
+    <label><input type="checkbox" id="showkeys" checked> key hints</label>
+    <label><input type="checkbox" id="bigon"> large screen</label>
+  </div>
+  <div class="lcdbig" id="lcdbig"><canvas id="lcd2" width="800" height="480"></canvas></div>
+  <p class="note">Mouse: press a footswitch cap to step on it (touch + press); press its ring to touch only. Right-click a footswitch, button or the toe switch for a timed hold of
+    <input id="holds" type="number" min="0.1" max="10" step="0.1" value="1.2" style="width:52px"> s of simulated time.
+    With the simulator behind the page every press lasts at least 80 ms of simulated time (a click is only a few simulated ms when it runs
+    slowly). Knobs: drag up/down or scroll to turn, click to push. Joystick: press its edge to tilt, its middle to push, scroll to turn.</p>
+</section>
+<aside>
+  <div class="card">
+    <h2>Instrument into the guitar input <span class="tabs"><button id="gkeys" title="` (backquote)">Computer keys play</button></span></h2>
+    <div class="row"><label>in</label><div class="meter"><i id="inm"></i></div><label>out</label><div class="meter"><i id="outm"></i></div>
+      <span class="note" id="voices"></span></div>
+    <div class="row"><label>velocity</label><input id="vel" type="range" min="1" max="127" value="100" style="width:90px">
+      <button id="sus">Sustain</button><label>strum</label><input id="strum" type="range" min="0" max="60" value="18" style="width:70px">
+      <button id="panic" title="All strings silent">Mute strings</button></div>
+    <div class="row"><button id="octd">◀ oct</button><span id="octl" class="note"></span><button id="octu">oct ▶</button>
+      <label>gain</label><input id="gain" type="range" min="0" max="4" step="0.05" value="1" style="width:80px"></div>
+    <div class="piano" id="piano"></div>
+    <div class="row chords" id="chords"></div>
+    <div class="row"><label>file</label><input type="file" id="wav" accept="audio/*,.wav">
+      <label><input type="checkbox" id="wloop"> loop</label><button id="wstop">Stop</button><span class="note" id="wpos"></span></div>
+    <div class="row"><button id="replay" title="Play what the unit put out, at real speed">Replay last</button>
+      <select id="rlen"><option>5</option><option selected>10</option><option>30</option></select><span class="note">s of output (<span id="rhave">0</span> s received)</span></div>
+    <div class="row"><button id="mic">Microphone</button><span class="note">mixed into the guitar input (use headphones)</span></div>
+  </div>
+  <div class="card">
+    <h2>MIDI <button id="midien">Enable Web MIDI</button></h2>
+    <div class="row"><label>device in</label><select id="min"><option value="">(none)</option></select>
+      <label>to</label><select id="mroute"><option value="unit">unit MIDI in</option><option value="gtr">guitar</option><option value="both">both</option></select></div>
+    <div class="row"><label>unit MIDI out to</label><select id="mout"><option value="">(monitor only)</option></select>
+      <label><input type="checkbox" id="mclock"> show clock</label><button id="mclear">Clear</button></div>
+    <div class="mon" id="mon"></div>
+    <p class="note">The unit's MIDI in is its DIN port (UART). The page keyboard and chord buttons can also go to it: <label><input type="checkbox" id="kb2unit"> page keyboard → unit MIDI in</label></p>
+  </div>
+  <div class="card">
+    <h2>Console <button id="lclear">Clear</button></h2>
+    <pre id="log"></pre>
+  </div>
+  <div class="card">
+    <h2>Keys</h2>
+    <table class="keys" id="keyhelp"></table>
+  </div>
+</aside>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+// ---------------------------------------------------------------- connection
+let ws = null, connected = false;
+function send(line) { if (connected) ws.send(line); }
+function sendBin(type, payload) {
+  if (!connected) return;
+  const b = new Uint8Array(1 + payload.byteLength);
+  b[0] = type; b.set(new Uint8Array(payload.buffer || payload, payload.byteOffset || 0, payload.byteLength), 1);
+  ws.send(b);
+}
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { connected = true; $("conn").textContent = "connected"; $("conn").className = "chip ok"; };
+  ws.onclose = () => {
+    connected = false; $("conn").textContent = "disconnected – retrying"; $("conn").className = "chip bad";
+    setTimeout(connect, 1000);
+  };
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") onText(JSON.parse(e.data));
+    else { const b = new Uint8Array(e.data); if (b[0] === 1) onTiles(b); else if (b[0] === 2) onAudio(e.data); }
+  };
+}
+// ---------------------------------------------------------------- LCD
+const lcd = $("lcd"), ctx = lcd.getContext("2d");
+let img = ctx.createImageData(800, 480);
+function onTiles(b) {
+  const w = b[1] | b[2] << 8, h = b[3] | b[4] << 8;
+  if (lcd.width !== w || lcd.height !== h) { lcd.width = w; lcd.height = h; img = ctx.createImageData(w, h); }
+  const d = img.data; let o = 5;
+  const dv = new DataView(b.buffer);
+  while (o < b.length) {
+    const x0 = b[o] * 32, y0 = b[o + 1] * 16, len = dv.getUint32(o + 2, true); o += 6;
+    const x1 = Math.min(x0 + 32, w), y1 = Math.min(y0 + 16, h), tw = x1 - x0;
+    let i = 0; const end = o + len;
+    while (o < end) {
+      const n = b[o], r = b[o + 1], g = b[o + 2], bl = b[o + 3]; o += 4;
+      for (let k = 0; k < n; k++, i++) {
+        const p = ((y0 + (i / tw | 0)) * w + x0 + i % tw) * 4;
+        d[p] = r; d[p + 1] = g; d[p + 2] = bl; d[p + 3] = 255;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  if ($("bigon").checked) $("lcd2").getContext("2d").drawImage(lcd, 0, 0);
+}
+// ---------------------------------------------------------------- status
+let dsps = false, lastRatio = 0, lowLatency = false;
+function onText(m) {
+  if (m.t === "status") {
+    const native = m.kind === "native";
+    // real time behind the page: a short buffer for playing live (grows on underruns)
+    if (player && native !== lowLatency) { lowLatency = native; player.port.postMessage({ target: native ? 2400 : 7200 }); }
+    $("mode").textContent = m.mode || "";
+    $("mode").className = "chip " + (native ? "warn" : "ok");
+    $("tlabel").textContent = native ? "unit" : "sim";
+    $("pause").classList.toggle("hidden", native);
+    $("throttle").classList.toggle("hidden", native);
+    $("simt").textContent = m.sim.toFixed(2);
+    $("wallt").textContent = m.wall.toFixed(1);
+    const r = $("ratio");
+    lastRatio = m.ratio;
+    if (m.paused) { r.textContent = "paused"; r.className = "warn"; }
+    else if (m.ratio < 0) r.textContent = "…";
+    else {
+      r.textContent = m.ratio.toFixed(2) + "× real time" + (m.throttle && m.ratio > 0.97 ? " (capped)" : "");
+      r.className = m.ratio >= 0.95 ? "ok" : m.ratio >= 0.5 ? "warn" : "bad";
+    }
+    $("pause").classList.toggle("on", m.paused); $("pause").textContent = m.paused ? "Run" : "Pause";
+    $("throttle").classList.toggle("on", m.throttle);
+    dsps = m.dsps;
+    $("dspflag").textContent = m.dsps ? "DSPs running" : "UI-fast: no DSPs, no audio";
+    $("dspflag").className = "chip " + (m.dsps ? "ok" : "warn");
+    m.leds.forEach((c, k) => setLed(k, c));
+    $("inm").style.width = Math.min(100, m.in * 100) + "%";
+    $("outm").style.width = Math.min(100, m.out * 100) + "%";
+    $("voices").textContent = m.voices ? m.voices + " strings" : "";
+    $("wpos").textContent = m.file ? `${m.file[0].toFixed(1)} / ${m.file[1].toFixed(1)} s` : "";
+    $("mic").classList.toggle("on", m.mic);
+    for (const e of m.errors) log("[web] " + e + "\n");
+  } else if (m.t === "midi") midiOut(m.b);
+  else if (m.t === "console") log(m.s);
+  else if (m.t === "wav-refused") decodeInPage();
+}
+// ---------------------------------------------------------------- the panel
+// Drawn to scale from the unit's top view (529 x 301 mm); every position below is in mm.
+// Indices: footswitches 1-12 (host contacts), touch 0-11, panel switches 0-19, encoders 0-7
+// (spec 06; which switch is which control follows the firmware's controls.rs).
+const unit = $("unit");
+const UW = 529, UH = 301;
+function place(el, x, y, w, h) {
+  el.style.left = (x / UW * 100) + "%"; el.style.top = (y / UH * 100) + "%";
+  el.style.width = (w / UW * 100) + "%"; el.style.height = (h / UH * 100) + "%";
+  unit.appendChild(el); return el;
+}
+function mk(cls, html) { const e = document.createElement("div"); e.className = cls; if (html) e.innerHTML = html; return e; }
+function hint(text, x, y, w) { place(mk("keyhint", text), x, y, w || 30, 5); }
+function label(text, x, y, w) { place(mk("lbl", text), x, y, w || 30, 5); }
+const press = (line, on) => send(`${line} ${on ? "press" : "release"}`);
+function holdable(el, down, up) {
+  let held = false;
+  el.addEventListener("pointerdown", (e) => { if (e.button === 2) return; e.preventDefault(); el.setPointerCapture(e.pointerId); held = true; el.classList.add("down"); down(e); });
+  const end = () => { if (held) { held = false; el.classList.remove("down"); up(); } };
+  el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+  el.addEventListener("lostpointercapture", end);
+}
+const holdSecs = () => (+$("holds").value).toFixed(2);
+// LCD (6.2", 800 x 480) in the upper middle
+place(mk("lcdwrap", ""), 148, 14, 152, 91.2).appendChild($("lcd"));
+// buttons: [label, switch index, key code, key label, x, y]
+const BUTTONS = [["MENU", 13, "KeyM", "M", 108, 18], ["SAVE", 14, "KeyK", "K", 108, 40], ["PRESET", 17, "KeyO", "O", 108, 62],
+  ["HOME", 12, "KeyJ", "J", 362, 16], ["ACTION", 15, "KeyL", "L", 318, 84], ["BYPASS", 16, "KeyP", "P", 354, 84],
+  ["◀ PAGE", 18, "Comma", ",", 108, 116], ["PAGE ▶", 19, "Period", ".", 314, 116]];
+const swEls = {};
+function mkBtn(parent, label, idx, kl, x, y) {
+  const b = mk("btn", label);
+  holdable(b, () => press(`switch ${idx}`, true), () => press(`switch ${idx}`, false));
+  b.addEventListener("contextmenu", (e) => { e.preventDefault(); send(`web hold ${holdSecs()} switch ${idx}`); });
+  swEls[idx] = b;
+  if (parent) { parent.appendChild(b); return b; }
+  place(b, x, y, 28, 11); hint(kl, x, y + 12, 28); return b;
+}
+for (const [l, i, , k, x, y] of BUTTONS) mkBtn(null, l, i, k, x, y);
+// joystick: tilt (switches 8-11 up/down/left/right), push (switch 6), turn (encoder 7)
+{
+  const j = place(mk("joy", "✣"), 326, 36, 26, 26); j.title = "joystick: press the edge to tilt, the middle to push; scroll or drag sideways to turn";
+  hint("arrows ↵ [ ]", 316, 64, 46);
+  let held = null, x0 = 0, moved = 0;
+  j.addEventListener("pointerdown", (e) => {
+    if (e.button === 2) return; e.preventDefault(); j.setPointerCapture(e.pointerId);
+    const r = j.getBoundingClientRect(), dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+    const d = Math.hypot(dx, dy) / (r.width / 2);
+    held = d < 0.45 ? 6 : Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 10 : 11) : (dy < 0 ? 8 : 9);
+    x0 = e.clientX; moved = 0; press(`switch ${held}`, true); j.classList.add("down");
+  });
+  j.addEventListener("pointermove", (e) => {
+    if (held === null) return; const dx = e.clientX - x0; moved += Math.abs(dx);
+    if (Math.abs(dx) >= 14) { x0 = e.clientX; turn(7, Math.sign(dx)); }
+  });
+  const end = () => { if (held !== null) { press(`switch ${held}`, false); held = null; j.classList.remove("down"); } };
+  j.addEventListener("pointerup", end); j.addEventListener("pointercancel", end);
+  j.addEventListener("wheel", (e) => { e.preventDefault(); wheelTurn(7, e); }, { passive: false });
+  for (const i of [6, 8, 9, 10, 11]) swEls[i] = j;
+}
+// knobs 1-6 directly under the LCD (turn: encoders 0-5, push: switches 0-5)
+const knobAngle = {};
+const wheelAcc = {};
+function turn(i, d) {
+  send(`encoder ${i} ${d}`);
+  knobAngle[i] = (knobAngle[i] || 0) + d * 15;
+  const k = document.querySelector(`[data-enc="${i}"]`); if (k) k.style.setProperty("--a", knobAngle[i] + "deg");
+}
+function wheelTurn(i, e) {
+  wheelAcc[i] = (wheelAcc[i] || 0) + (e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY);
+  while (Math.abs(wheelAcc[i]) >= 60) { const d = Math.sign(wheelAcc[i]); wheelAcc[i] -= d * 60; turn(i, -d); }
+}
+const KNOB_KEYS = [["A", "Z", "Q"], ["S", "X", "W"], ["D", "C", "E"], ["F", "V", "R"], ["G", "B", "T"], ["H", "N", "Y"]];
+function knobEvents(k, i, push) {
+  let y0 = null, moved = 0, acc = 0;
+  k.addEventListener("pointerdown", (e) => { e.preventDefault(); k.setPointerCapture(e.pointerId); y0 = e.clientY; moved = 0; acc = 0;
+    if (push !== null) k.classList.add("down"); });
+  k.addEventListener("pointermove", (e) => {
+    if (y0 === null) return;
+    const dy = y0 - e.clientY; y0 = e.clientY; moved += Math.abs(dy); acc += dy;
+    while (Math.abs(acc) >= 12) { const d = Math.sign(acc); acc -= d * 12; turn(i, d); }
+  });
+  const up = () => {
+    if (y0 === null) return; y0 = null; k.classList.remove("down");
+    if (moved < 5 && push !== null) { press(`switch ${push}`, true); setTimeout(() => press(`switch ${push}`, false), 90); }
+  };
+  k.addEventListener("pointerup", up); k.addEventListener("pointercancel", up);
+  k.addEventListener("wheel", (e) => { e.preventDefault(); wheelTurn(i, e); }, { passive: false });
+  k.title = "drag up/down or scroll to turn" + (push !== null ? ", click to push" : "");
+}
+for (let i = 0; i < 6; i++) {
+  const x = 151 + i * 26.4, k = mk("knob"); k.dataset.enc = i;
+  place(k, x, 113, 16, 16); knobEvents(k, i, i);
+  hint(KNOB_KEYS[i].join(" "), x - 5, 131, 26);
+}
+// footswitches: two rows of six with LED rings (FS6 = MODE, FS12 = TAP in our firmware)
+const fsEls = [];
+const FS_KEYS = ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0", "Minus", "Equal"];
+const FS_KL = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="];
+const fsState = Array.from({ length: 12 }, () => ({ down: false, touch: false }));
+function fsSet(k, down, touch) {
+  const s = fsState[k];
+  if (touch !== s.touch && touch) { send(`touch ${k} on`); s.touch = true; }
+  if (down !== s.down) { press(`fs ${k + 1}`, down); s.down = down; }
+  if (touch !== s.touch && !touch) { send(`touch ${k} off`); s.touch = false; }
+  fsEls[k].classList.toggle("down", s.down); fsEls[k].classList.toggle("touch", s.touch);
+}
+for (let k = 0; k < 12; k++) {
+  const col = k % 6, row = k / 6 | 0, cx = 42 + col * 74, cy = 176 + row * 80;
+  const f = place(mk("fs", `<div class="cap"></div>`), cx - 19, cy - 19, 38, 38);
+  label(`FS${k + 1}${k === 5 ? " MODE" : k === 11 ? " TAP" : ""}`, cx - 20, cy + 22, 40);
+  hint(FS_KL[k], cx + 14, cy + 22, 8);
+  const cap = f.querySelector(".cap");
+  f.title = "press the cap to step on it (touch + press), the ring to touch only; right-click: timed hold";
+  f.addEventListener("pointerdown", (e) => {
+    if (e.button === 2) return;
+    e.preventDefault(); f.setPointerCapture(e.pointerId);
+    fsSet(k, e.target === cap, true);
+  });
+  const end = () => fsSet(k, false, false);
+  f.addEventListener("contextmenu", (e) => { e.preventDefault(); send(`web hold ${holdSecs()} fs ${k + 1}`); });
+  f.addEventListener("pointerup", end); f.addEventListener("pointercancel", end);
+  fsEls.push(f);
+}
+function setLed(k, c) {
+  const f = fsEls[k]; if (!f) return;
+  // channels c0 = blue, c1 = green, c2 = red (as the --window view)
+  const v = (i) => Math.round(Math.min(1, c[i] || 0) * 255);
+  const r = v(2), g = v(1), b = v(0);
+  const lit = r + g + b > 20;
+  f.style.setProperty("--led", lit ? `rgb(${r},${g},${b})` : "#2a2d31");
+  f.style.setProperty("--glow", lit ? `rgba(${r},${g},${b},.6)` : "transparent");
+}
+// expression treadle on the right end (host ADC0 channel 7) with its toe switch (index 44)
+const pedalEl = place(mk("pedal", `<div class="tread" id="tread"></div><div class="val" id="pedval">0%</div>`), 448, 40, 68, 248);
+const toeEl = place(mk("btn toe", "TOE"), 456, 16, 52, 16);
+hint("PgUp PgDn \\", 448, 290, 68);
+// spare inputs the firmware has no function for yet: panel switch 7, encoder 6
+{
+  const sp = $("spare");
+  sp.append("SW 7 ");
+  mkBtn(sp, "SW 7", 7, "U").style.cssText = "display:inline-flex;width:52px;height:22px;font-size:11px";
+  sp.append("  ENC 6 ");
+  const k = mk("knob"); k.dataset.enc = 6; k.style.cssText = "display:inline-block;width:22px;height:22px;vertical-align:middle";
+  sp.appendChild(k); knobEvents(k, 6, null);
+}
+let pedalPos = 0, pedalSent = -1, expSent = {};
+function pedalDraw() {
+  const t = $("tread");
+  // the treadle seen from above: heel down shows its full length, toe down a shorter (tilted) top
+  t.style.top = (4 + (1 - pedalPos) * 10) + "%"; t.style.bottom = "8%";
+  t.style.filter = `brightness(${0.8 + 0.4 * pedalPos})`;
+  $("pedval").textContent = Math.round(pedalPos * 100) + "%";
+}
+function pedalSet(v) { pedalPos = Math.max(0, Math.min(1, v)); pedalDraw(); }
+setInterval(() => {
+  if (Math.abs(pedalPos - pedalSent) > 0.0005) { send(`pedal 7 ${pedalPos.toFixed(3)}`); pedalSent = pedalPos; }
+  for (const [id, ch] of [["exp2", 2], ["exp3", 5]]) {
+    const v = +$(id).value; if (expSent[ch] !== v) { send(`pedal ${ch} ${v.toFixed(3)}`); expSent[ch] = v; }
+    $(id === "exp2" ? "e2v" : "e3v").textContent = Math.round(v * 100) + "%";
+  }
+}, 20);
+{
+  const p = pedalEl; let drag = false;
+  const at = (e) => { const r = p.getBoundingClientRect(); pedalSet(1 - (e.clientY - r.top - r.height * 0.1) / (r.height * 0.8)); };
+  p.title = "drag: toe down (top) / heel down (bottom); scroll; PgUp/PgDn";
+  p.addEventListener("pointerdown", (e) => { e.preventDefault(); p.setPointerCapture(e.pointerId); drag = true; at(e); });
+  p.addEventListener("pointermove", (e) => drag && at(e));
+  p.addEventListener("pointerup", () => drag = false);
+  p.addEventListener("wheel", (e) => { e.preventDefault(); pedalSet(pedalPos - Math.sign(e.deltaY) * 0.04); }, { passive: false });
+  holdable(toeEl, () => press("toe", true), () => press("toe", false));
+  toeEl.addEventListener("contextmenu", (e) => { e.preventDefault(); send(`web hold ${holdSecs()} toe`); });
+  pedalDraw();
+}
+$("showkeys").onchange = () => unit.classList.toggle("nokeys", !$("showkeys").checked);
+$("bigon").onchange = () => $("lcdbig").classList.toggle("on", $("bigon").checked);
+// header controls
+let paused = false, throttle = true;
+$("pause").onclick = () => { paused = !$("pause").classList.contains("on"); send(`web pause ${paused ? "on" : "off"}`); };
+$("throttle").onclick = () => { throttle = !$("throttle").classList.contains("on"); send(`web throttle ${throttle ? "on" : "off"}`); };
+// ---------------------------------------------------------------- audio out
+let actx = null, player = null, gainN = null, muted = false, micNode = null;
+const WORKLET = `
+class Player extends AudioWorkletProcessor {
+  constructor() { super(); this.cap = 48000 * 4; this.b = new Float32Array(this.cap * 4); this.r = 0; this.n = 0;
+    this.play = false; this.target = 7200; this.under = 0; this.drop = 0; this.sel = 0; this.t = 0;
+    this.port.onmessage = (e) => { const d = e.data;
+      if (d.pcm) { const s = d.pcm, f = s.length / 4;
+        for (let i = 0; i < f; i++) { if (this.n >= this.cap) { this.r = (this.r + 1) % this.cap; this.n--; }
+          const w = ((this.r + this.n) % this.cap) * 4; this.b[w] = s[i*4]; this.b[w+1] = s[i*4+1]; this.b[w+2] = s[i*4+2]; this.b[w+3] = s[i*4+3]; this.n++; } }
+      else if (d.sel !== undefined) this.sel = d.sel;
+      else if (d.target !== undefined) { this.base = d.target; this.target = d.target; } }; }
+  process(_, outs) {
+    const L = outs[0][0], R = outs[0][1] || L, m = L.length, c = this.sel * 2;
+    if (!this.play && this.n >= this.target) this.play = true;
+    if (this.play && this.n < m) { this.play = false; this.under++; this.target = Math.min(48000, Math.round(this.target * 1.5)); }
+    if (this.play && this.under && (this.t2 = (this.t2 || 0) + m) > 48000 * 20) { this.t2 = 0; this.target = Math.max(this.base || 7200, Math.round(this.target * 0.8)); }
+    if (this.play) { for (let i = 0; i < m; i++) { const p = this.r * 4; L[i] = this.b[p + c]; R[i] = this.b[p + c + 1]; this.r = (this.r + 1) % this.cap; } this.n -= m; }
+    else { L.fill(0); R.fill(0); }
+    if (this.n > this.target + 24000) { const k = this.n - this.target; this.r = (this.r + k) % this.cap; this.n -= k; this.drop++; }
+    if ((this.t += m) >= 12000) { this.t = 0; this.port.postMessage({ n: this.n, under: this.under, drop: this.drop, play: this.play, target: this.target }); }
+    return true; } }
+registerProcessor("player", Player);
+class Cap extends AudioWorkletProcessor {
+  process(ins) { const x = ins[0] && ins[0][0]; if (x) this.port.postMessage(x.slice(0)); return true; } }
+registerProcessor("cap", Cap);`;
+async function ensureAudio() {
+  if (actx) { if (actx.state === "suspended") actx.resume(); return; }
+  try {
+    actx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+    await actx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
+    player = new AudioWorkletNode(actx, "player", { outputChannelCount: [2] });
+    gainN = actx.createGain(); gainN.gain.value = +$("vol").value;
+    player.connect(gainN).connect(actx.destination);
+    player.port.onmessage = (e) => audioStats(e.data);
+    player.port.postMessage({ sel: +$("osel").value });
+  } catch (err) { $("astate").textContent = "unavailable: " + err; actx = null; }
+}
+let lastUnder = 0;
+function audioStats(s) {
+  const a = $("astate"); const ms = Math.round(s.n / 48);
+  if (!dsps) { a.textContent = "no DSPs"; a.className = "warn"; return; }
+  if (s.under > lastUnder) { lastUnder = s.under; }
+  const slow = lastRatio > 0 && lastRatio < 0.97;
+  a.textContent = s.play ? `${ms} ms buffered` + (s.under ? `, ${s.under} underruns` : "")
+    : (slow ? `underrun: sim at ${lastRatio.toFixed(2)}×, buffering` : "buffering…");
+  a.className = s.play ? (s.under && slow ? "warn" : "ok") : "bad";
+}
+// the last 30 s of output, for replay at real speed when the simulation is slower than real time
+const takes = []; let takeFrames = 0;
+function onAudio(buf) {
+  const s = new Int16Array(buf, 2), f = new Float32Array(s.length);
+  for (let i = 0; i < s.length; i++) f[i] = s[i] / 32768;
+  takes.push(f.slice(0)); takeFrames += f.length / 4;
+  while (takeFrames - takes[0].length / 4 > 48000 * 30) takeFrames -= takes.shift().length / 4;
+  $("rhave").textContent = (takeFrames / 48000).toFixed(1);
+  if (player) player.port.postMessage({ pcm: f }, [f.buffer]);
+}
+let replaySrc = null;
+$("replay").onclick = async () => {
+  await ensureAudio(); if (!actx) return;
+  if (replaySrc) { replaySrc.stop(); replaySrc = null; return; }
+  const want = Math.min(takeFrames, 48000 * +$("rlen").value); if (!want) return;
+  const ab = actx.createBuffer(2, want, 48000), L = ab.getChannelData(0), R = ab.getChannelData(1);
+  const c = +$("osel").value * 2; let skip = takeFrames - want, o = 0;
+  for (const t of takes) { const n = t.length / 4;
+    for (let i = 0; i < n; i++) { if (skip > 0) { skip--; continue; } L[o] = t[i * 4 + c]; R[o] = t[i * 4 + c + 1]; o++; } }
+  replaySrc = actx.createBufferSource(); replaySrc.buffer = ab; replaySrc.connect(gainN);
+  replaySrc.onended = () => { replaySrc = null; $("replay").classList.remove("on"); };
+  $("replay").classList.add("on"); replaySrc.start();
+};
+$("vol").oninput = () => { if (gainN) gainN.gain.value = muted ? 0 : +$("vol").value; };
+$("mute").onclick = () => { muted = !muted; $("mute").classList.toggle("on", muted); $("vol").oninput(); };
+$("osel").onchange = () => player && player.port.postMessage({ sel: +$("osel").value });
+document.addEventListener("pointerdown", ensureAudio, true);
+document.addEventListener("keydown", ensureAudio, true);
+// ---------------------------------------------------------------- the instrument
+let octave = 40, sustain = false, guitarKeys = false;
+const held = new Map(); // note -> source count
+const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const nname = (n) => NAMES[n % 12] + (Math.floor(n / 12) - 1);
+function noteOn(n, v, delay, fromMidi) {
+  if (n < 0 || n > 127) return;
+  held.set(n, (held.get(n) || 0) + 1);
+  const toGtr = fromMidi ? $("mroute").value !== "unit" : true;
+  const toUnit = fromMidi ? $("mroute").value !== "gtr" : $("kb2unit").checked;
+  if (toGtr) send(`web note on ${n} ${v} ${(delay || 0).toFixed(1)}`);
+  if (toUnit && !fromMidi) { const t = () => sendMidi([0x90, n, v], "page"); delay ? setTimeout(t, delay) : t(); }
+  keyDraw(n, true);
+}
+function noteOff(n, fromMidi) {
+  const c = (held.get(n) || 1) - 1; if (c > 0) { held.set(n, c); return; } held.delete(n);
+  const toGtr = fromMidi ? $("mroute").value !== "unit" : true;
+  const toUnit = fromMidi ? $("mroute").value !== "gtr" : $("kb2unit").checked;
+  if (toGtr) send(`web note off ${n}`);
+  if (toUnit && !fromMidi) sendMidi([0x80, n, 0], "page");
+  keyDraw(n, false);
+}
+function setSustain(on, fromMidi) {
+  sustain = on; $("sus").classList.toggle("on", on); send(`web sustain ${on ? "on" : "off"}`);
+  if (!fromMidi && $("kb2unit").checked) sendMidi([0xB0, 64, on ? 127 : 0], "page");
+}
+// piano: 25 keys from the octave start
+const piano = $("piano");
+function buildPiano() {
+  piano.innerHTML = "";
+  const notes = []; for (let n = octave; n < octave + 25; n++) notes.push(n);
+  const whites = notes.filter((n) => ![1, 3, 6, 8, 10].includes(n % 12));
+  const ww = 100 / whites.length; let wi = 0;
+  for (const n of notes) {
+    const black = [1, 3, 6, 8, 10].includes(n % 12);
+    const k = document.createElement("div"); k.className = black ? "b" : "w"; k.dataset.n = n;
+    if (black) { k.style.left = (wi * ww - ww * 0.3) + "%"; k.style.width = ww * 0.6 + "%"; }
+    else { k.style.left = wi * ww + "%"; k.style.width = ww + "%"; wi++; }
+    const kl = keyLabel(n); k.innerHTML = `<span>${n % 12 === 0 || n === octave ? nname(n) : ""}${kl ? "<br>" + kl : ""}</span>`;
+    piano.appendChild(k);
+  }
+  $("octl").textContent = `${nname(octave)}–${nname(octave + 24)}`;
+}
+const LOW = ["KeyZ", "KeyS", "KeyX", "KeyD", "KeyC", "KeyV", "KeyG", "KeyB", "KeyH", "KeyN", "KeyJ", "KeyM", "Comma", "KeyL", "Period", "Semicolon", "Slash"];
+const HIGH = ["KeyQ", "Digit2", "KeyW", "Digit3", "KeyE", "KeyR", "Digit5", "KeyT", "Digit6", "KeyY", "Digit7", "KeyU", "KeyI", "Digit9", "KeyO", "Digit0", "KeyP", "BracketLeft", "Equal", "BracketRight"];
+function keyNote(code) { let i = LOW.indexOf(code); if (i >= 0) return octave + i; i = HIGH.indexOf(code); return i >= 0 ? octave + 12 + i : null; }
+function keyLabel(n) {
+  if (!guitarKeys) return "";
+  const i = n - octave; const c = i < 12 ? LOW[i] : HIGH[i - 12]; if (!c) return "";
+  return c.replace("Key", "").replace("Digit", "").replace("Comma", ",").replace("Period", ".").replace("Semicolon", ";").replace("Slash", "/").replace("BracketLeft", "[").replace("BracketRight", "]").replace("Equal", "=");
+}
+function keyDraw(n, on) { const k = piano.querySelector(`[data-n="${n}"]`); if (k) k.classList.toggle("down", on); }
+{
+  const ptr = new Map();
+  const noteAt = (e) => { const el = document.elementFromPoint(e.clientX, e.clientY); return el && el.closest("[data-n]") ? +el.closest("[data-n]").dataset.n : null; };
+  const velAt = (e) => { const el = document.elementFromPoint(e.clientX, e.clientY); const k = el && el.closest("[data-n]");
+    if (!k) return +$("vel").value; const r = k.getBoundingClientRect(); return Math.max(20, Math.min(127, Math.round(40 + 87 * (e.clientY - r.top) / r.height))); };
+  piano.addEventListener("pointerdown", (e) => { e.preventDefault(); piano.setPointerCapture(e.pointerId); const n = noteAt(e); if (n !== null) { ptr.set(e.pointerId, n); noteOn(n, velAt(e)); } });
+  piano.addEventListener("pointermove", (e) => { if (!ptr.has(e.pointerId)) return; const n = noteAt(e); const o = ptr.get(e.pointerId);
+    if (n !== null && n !== o) { noteOff(o); ptr.set(e.pointerId, n); noteOn(n, velAt(e)); } });
+  const up = (e) => { if (ptr.has(e.pointerId)) { noteOff(ptr.get(e.pointerId)); ptr.delete(e.pointerId); } };
+  piano.addEventListener("pointerup", up); piano.addEventListener("pointercancel", up);
+}
+$("octd").onclick = () => { octave = Math.max(28, octave - 12); buildPiano(); };
+$("octu").onclick = () => { octave = Math.min(76, octave + 12); buildPiano(); };
+$("sus").onclick = () => setSustain(!sustain);
+$("panic").onclick = () => { send("web panic"); held.clear(); piano.querySelectorAll(".down").forEach((k) => k.classList.remove("down")); };
+$("gain").oninput = () => send(`web gain ${$("gain").value}`);
+// strummed chords (open-position voicings, low string first)
+const CHORDS = { E: [40, 47, 52, 56, 59, 64], Em: [40, 47, 52, 55, 59, 64], A: [45, 52, 57, 61, 64], Am: [45, 52, 57, 60, 64],
+  D: [50, 57, 62, 66], Dm: [50, 57, 62, 65], G: [43, 47, 50, 55, 59, 67], C: [48, 52, 55, 60, 64], F: [41, 48, 53, 57, 60, 65],
+  B7: [47, 51, 57, 59, 66], "E5": [40, 47, 52], "A5": [45, 52, 57] };
+let chordNotes = [];
+for (const [name, notes] of Object.entries(CHORDS)) {
+  const b = document.createElement("button"); b.textContent = name;
+  holdable(b, (e) => {
+    for (const n of chordNotes) noteOff(n);
+    const up = e.offsetY > b.offsetHeight / 2; // lower half: up-strum
+    const order = up ? [...notes].reverse() : notes;
+    const st = +$("strum").value;
+    order.forEach((n, i) => noteOn(n, Math.max(1, +$("vel").value - i * 3), i * st));
+    chordNotes = notes.slice();
+  }, () => { for (const n of chordNotes) noteOff(n); chordNotes = []; });
+  b.title = "press: strum down (lower half: up); release: mute unless sustain";
+  $("chords").appendChild(b);
+}
+// audio file and microphone
+let fileBuf = null;
+$("wav").onchange = async () => {
+  const f = $("wav").files[0]; if (!f) return;
+  fileBuf = await f.arrayBuffer();
+  send(`web file-loop ${$("wloop").checked ? "on" : "off"}`);
+  if (/\.wav$/i.test(f.name)) sendBin(1, new Uint8Array(fileBuf)); else decodeInPage();
+};
+async function decodeInPage() {
+  if (!fileBuf) return;
+  try {
+    const tmp = new OfflineAudioContext(1, 48000, 48000);
+    const ab = await tmp.decodeAudioData(fileBuf.slice(0));
+    const off = new OfflineAudioContext(1, Math.ceil(ab.duration * 48000), 48000);
+    const src = off.createBufferSource(); src.buffer = ab; src.connect(off.destination); src.start();
+    const out = await off.startRendering();
+    sendBin(3, out.getChannelData(0));
+  } catch (err) { log("[page] cannot decode the file: " + err + "\n"); }
+}
+$("wloop").onchange = () => send(`web file-loop ${$("wloop").checked ? "on" : "off"}`);
+$("wstop").onclick = () => send("web file-stop");
+let micStream = null, micBuf = [];
+$("mic").onclick = async () => {
+  await ensureAudio();
+  if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; if (micNode) micNode.disconnect(); send("web mic off"); return; }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const src = actx.createMediaStreamSource(micStream);
+    micNode = new AudioWorkletNode(actx, "cap");
+    micNode.port.onmessage = (e) => { micBuf.push(e.data); if (micBuf.length >= 15) {
+      const n = micBuf.reduce((a, x) => a + x.length, 0), f = new Float32Array(n); let o = 0;
+      for (const x of micBuf) { f.set(x, o); o += x.length; } micBuf = []; sendBin(2, f); } };
+    src.connect(micNode);
+    send("web mic on");
+  } catch (err) { log("[page] microphone: " + err + "\n"); micStream = null; }
+};
+// ---------------------------------------------------------------- MIDI
+let midi = null;
+const mon = $("mon"); let monLines = [];
+const MSG = { 8: "note off", 9: "note on", 10: "poly AT", 11: "CC", 12: "program", 13: "chan AT", 14: "pitch bend" };
+function describe(m) {
+  const s = m[0];
+  if (s >= 0xF0) return ({ 0xF8: "clock", 0xFA: "start", 0xFB: "continue", 0xFC: "stop", 0xFE: "active sensing", 0xF0: "SysEx" })[s] || "system";
+  const t = MSG[s >> 4] || "?"; const ch = (s & 15) + 1;
+  if (s >> 4 === 9 || s >> 4 === 8) return `ch${ch} ${t} ${nname(m[1])} vel ${m[2]}`;
+  return `ch${ch} ${t} ${m.slice(1).join(" ")}`;
+}
+function monitor(dir, m) {
+  if (!$("mclock").checked && (m[0] === 0xF8 || m[0] === 0xFE)) return;
+  const hex = Array.from(m.slice(0, 16), (x) => x.toString(16).padStart(2, "0")).join(" ") + (m.length > 16 ? " …" : "");
+  monLines.push(`${dir}  ${hex.padEnd(10)}  ${describe(m)}`);
+  if (monLines.length > 300) monLines = monLines.slice(-200);
+  mon.textContent = monLines.join("\n"); mon.scrollTop = mon.scrollHeight;
+}
+function sendMidi(m, from) {
+  send("midi " + Array.from(m, (x) => x.toString(16).padStart(2, "0")).join(" "));
+  monitor(from === "device" ? "dev→unit" : "page→unit", m);
+}
+function onMidiIn(e) {
+  const m = Array.from(e.data); const s = m[0], hi = s >> 4;
+  const route = $("mroute").value;
+  if (route !== "unit" && (hi === 9 || hi === 8)) {
+    if (hi === 9 && m[2] > 0) noteOn(m[1], m[2], 0, true); else noteOff(m[1], true);
+  } else if (route !== "unit" && hi === 11 && m[1] === 64) setSustain(m[2] >= 64, true);
+  if (route !== "gtr") { if (s !== 0xFE) sendMidi(m, "device"); }
+  else monitor("dev→gtr ", m);
+}
+function midiPorts() {
+  const sel = $("min"), cur = sel.value, so = $("mout"), co = so.value;
+  sel.innerHTML = `<option value="">(none)</option><option value="*">all devices</option>`;
+  so.innerHTML = `<option value="">(monitor only)</option>`;
+  for (const i of midi.inputs.values()) sel.add(new Option(i.name, i.id));
+  for (const o of midi.outputs.values()) so.add(new Option(o.name, o.id));
+  sel.value = [...sel.options].some((o) => o.value === cur) ? cur : (midi.inputs.size ? "*" : "");
+  so.value = [...so.options].some((o) => o.value === co) ? co : "";
+  bindMidi();
+}
+function bindMidi() {
+  const v = $("min").value;
+  for (const i of midi.inputs.values()) i.onmidimessage = (v === "*" || v === i.id) ? onMidiIn : null;
+}
+$("midien").onclick = async () => {
+  if (!navigator.requestMIDIAccess) { log("[page] this browser has no Web MIDI\n"); return; }
+  try { midi = await navigator.requestMIDIAccess({ sysex: false }); midi.onstatechange = midiPorts; midiPorts();
+    $("midien").classList.add("on"); $("midien").textContent = "Web MIDI on"; }
+  catch (err) { log("[page] Web MIDI: " + err + "\n"); }
+};
+$("min").onchange = () => midi && bindMidi();
+$("mclear").onclick = () => { monLines = []; mon.textContent = ""; };
+// the unit's DIN MIDI out: bytes to messages (running status), monitor, forward
+let mo = { st: 0, need: 0, buf: [], sysex: false };
+function midiOut(bytes) {
+  const out = midi && $("mout").value ? midi.outputs.get($("mout").value) : null;
+  const emit = (m) => { monitor("unit→out", m); if (out) try { out.send(m); } catch (e) { /* port gone */ } };
+  for (const b of bytes) {
+    if (b >= 0xF8) { emit([b]); continue; }
+    if (mo.sysex) { mo.buf.push(b); if (b === 0xF7) { mo.sysex = false; emit(mo.buf); mo.buf = []; } continue; }
+    if (b === 0xF0) { mo.sysex = true; mo.buf = [b]; continue; }
+    if (b & 0x80) { mo.st = b; mo.buf = [b]; const hi = b >> 4;
+      mo.need = (hi === 0xC || hi === 0xD || b === 0xF1 || b === 0xF3) ? 1 : (b === 0xF6 ? 0 : 2);
+      if (mo.need === 0) emit([b]); continue; }
+    if (!mo.st) continue;
+    if (mo.buf.length === 0) mo.buf = [mo.st];
+    mo.buf.push(b);
+    if (mo.buf.length === mo.need + 1) { emit(mo.buf); mo.buf = []; }
+  }
+}
+// ---------------------------------------------------------------- console
+const logEl = $("log"); let logText = "";
+function log(s) { logText += s; if (logText.length > 60000) logText = logText.slice(-40000); logEl.textContent = logText; logEl.scrollTop = logEl.scrollHeight; }
+$("lclear").onclick = () => { logText = ""; logEl.textContent = ""; };
+// ---------------------------------------------------------------- keyboard
+const PANEL_KEYS = {};
+FS_KEYS.forEach((c, k) => PANEL_KEYS[c] = { fs: k });
+KNOB_KEYS.forEach(([l, r, p], i) => { PANEL_KEYS["Key" + l] = { enc: i, d: -1 }; PANEL_KEYS["Key" + r] = { enc: i, d: 1 }; PANEL_KEYS["Key" + p] = { sw: i }; });
+PANEL_KEYS.Semicolon = { enc: 6, d: -1 }; PANEL_KEYS.Quote = { enc: 6, d: 1 };
+PANEL_KEYS.BracketLeft = { enc: 7, d: -1 }; PANEL_KEYS.BracketRight = { enc: 7, d: 1 };
+Object.assign(PANEL_KEYS, { ArrowUp: { sw: 8 }, ArrowDown: { sw: 9 }, ArrowLeft: { sw: 10 }, ArrowRight: { sw: 11 }, Enter: { sw: 6 }, KeyU: { sw: 7 },
+  Backslash: { toe: true }, PageUp: { ped: 0.05 }, PageDown: { ped: -0.05 }, Home: { pedto: 1 }, End: { pedto: 0 } });
+for (const [, i, c] of BUTTONS) PANEL_KEYS[c] = { sw: i };
+const down = new Set();
+function typing(e) { const t = e.target; return t && (t.tagName === "INPUT" && t.type !== "range" && t.type !== "checkbox" || t.tagName === "TEXTAREA" || t.tagName === "SELECT"); }
+function setGuitarKeys(on) {
+  guitarKeys = on; $("gkeys").classList.toggle("on", on);
+  $("modeflag").textContent = on ? "keys: guitar (` = panel)" : "keys: panel (` = guitar)";
+  $("modeflag").className = "chip " + (on ? "ok" : "");
+  buildPiano();
+}
+$("gkeys").onclick = () => setGuitarKeys(!guitarKeys);
+document.addEventListener("keydown", (e) => {
+  if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+  const c = e.code;
+  if (c === "Backquote") { e.preventDefault(); if (!e.repeat) setGuitarKeys(!guitarKeys); return; }
+  if (guitarKeys) {
+    if (c === "Space") { e.preventDefault(); if (!e.repeat) setSustain(true); return; }
+    const n = keyNote(c);
+    if (n !== null) { e.preventDefault(); if (!e.repeat && !down.has(c)) { down.add(c); noteOn(n, +$("vel").value); } }
+    return;
+  }
+  const a = PANEL_KEYS[c]; if (!a) return;
+  e.preventDefault();
+  if (a.enc !== undefined) { turn(a.enc, a.d); return; }
+  if (a.ped !== undefined) { pedalSet(pedalPos + a.ped); return; }
+  if (a.pedto !== undefined) { pedalSet(a.pedto); return; }
+  if (e.repeat || down.has(c)) return;
+  down.add(c);
+  if (a.fs !== undefined) fsSet(a.fs, !e.shiftKey, true);
+  else if (a.sw !== undefined) { press(`switch ${a.sw}`, true); const el = swEls[a.sw]; if (el) el.classList.add("down");
+    const kn = document.querySelector(`[data-enc="${a.sw}"]`); if (a.sw < 6 && kn) kn.classList.add("down"); }
+  else if (a.toe) { press("toe", true); toeEl.classList.add("down"); }
+});
+document.addEventListener("keyup", (e) => {
+  const c = e.code;
+  if (guitarKeys) {
+    if (c === "Space") { setSustain(false); return; }
+    if (down.has(c)) { down.delete(c); const n = keyNote(c); if (n !== null) noteOff(n); }
+    return;
+  }
+  if (!down.has(c)) return; down.delete(c);
+  const a = PANEL_KEYS[c]; if (!a) return;
+  if (a.fs !== undefined) fsSet(a.fs, false, false);
+  else if (a.sw !== undefined) { press(`switch ${a.sw}`, false); const el = swEls[a.sw]; if (el) el.classList.remove("down");
+    const kn = document.querySelector(`[data-enc="${a.sw}"]`); if (kn) kn.classList.remove("down"); }
+  else if (a.toe) { press("toe", false); toeEl.classList.remove("down"); }
+});
+window.addEventListener("blur", () => {
+  // release everything held when the page loses focus
+  for (const c of [...down]) document.dispatchEvent(new KeyboardEvent("keyup", { code: c }));
+});
+const HELP = [["1 … 0 - =", "footswitches FS1–FS12 (Shift: touch only)"], ["A/Z S/X D/C F/V G/B H/N", "knobs 1–6 turn left/right"],
+  ["Q W E R T Y", "knobs 1–6 push"], ["arrows, Enter", "joystick up/down/left/right, push"], ["[ ]", "joystick turn"],
+  ["J M K L P O , .", "HOME MENU SAVE ACTION BYPASS PRESET PAGE◀ PAGE▶"], ["U", "panel switch 7"], ["; '", "encoder 6"],
+  ["\\", "toe switch"], ["PgUp PgDn Home End", "expression pedal ±5 %, toe down, heel down"],
+  ["right-click", "timed hold (seconds of simulated time, below the panel)"], ["`", "switch the computer keys to the guitar (Z S X … lower octave, Q 2 W … upper, Space sustain) and back"]];
+$("keyhelp").innerHTML = HELP.map(([k, v]) => `<tr><td>${k.replace(/</g, "&lt;")}</td><td>${v}</td></tr>`).join("");
+buildPiano();
+connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,540 @@
+schemaVersion: 3
+architecture:
+  functionalGroups:
+  - id: FG-SIM-FOUNDATION
+    name: Foundation
+    description: Time base, clocks, scheduler, inter-chip signal types and tracing shared by every crate.
+    prose: Time base, clocks, scheduler, inter-chip signal types and tracing shared by every crate.
+  - id: FG-SIM-CORES
+    name: Processor cores
+    description: The instruction-set interpreters of the Arm Cortex-M cores and the SHARC DSP core.
+    prose: The instruction-set interpreters of the Arm Cortex-M cores and the SHARC DSP core.
+  - id: FG-SIM-CHIPS
+    name: On-chip peripherals and off-chip devices
+    description: Register-exact models of the LPC4350, panel MCU and ADSP-2146x peripherals, and the off-chip parts
+      on the board.
+    prose: Register-exact models of the LPC4350, panel MCU and ADSP-2146x peripherals, and the off-chip parts on
+      the board.
+  - id: FG-SIM-INTEGRATION
+    name: Board integration
+    description: The Helix LT wiring, the reset and clock tree, the co-simulation loop and the debug stubs.
+    prose: The Helix LT wiring, the reset and clock tree, the co-simulation loop and the debug stubs.
+  - id: FG-SIM-FRONTEND
+    name: Front end and host connections
+    description: The command-line simulator, audio files and the USB/IP server that connect the simulated board
+      to the developer's PC.
+    prose: The command-line simulator, audio files and the USB/IP server that connect the simulated board to the
+      developer's PC.
+  - id: FG-SIM-TOOLS
+    name: Developer tools
+    description: Disassembler, assembler and image tools shipped with the simulator.
+    prose: Disassembler, assembler and image tools shipped with the simulator.
+  functionalUnits:
+  - id: FU-SIM-CORE
+    name: Simulation foundation
+    group: FG-SIM-FOUNDATION
+    prose: 'sim-core: picosecond time (Ps), clocks converting cycles to and from ps exactly, the deterministic event
+      scheduler, the signal types chips exchange (GPIO level, UART character, SPI word, I2C event, I2S/TDM audio
+      frame, USB packet), SD-card and serial-flash peer traits, and tracing. Coverage: Ps time, Clock, Scheduler,
+      signal types (UartChar with bit timing, SPI, I2C, AudioFrame), SD/serial-flash/USB port traits. No README
+      yet.'
+    tags:
+    - crate:sim-core
+  - id: FU-ARMV7M
+    name: Cortex-M interpreters
+    group: FG-SIM-CORES
+    prose: 'armv7m: Cortex-M4F (Armv7E-M with FPv4-SP) and Cortex-M0 (Armv6-M) interpreters with NVIC, SCB, SysTick,
+      MPU registers, DWT/ITM basics and the full exception model (vectoring, tail chaining, late arrival, lazy FP
+      stacking), WFI/WFE/SEV and the event register. Coverage: interpreter in progress (bus with yield, half precision);
+      markers on 5 of 6 files. No README yet.'
+    tags:
+    - crate:armv7m
+  - id: FU-SHARC
+    name: SHARC core
+    group: FG-SIM-CORES
+    prose: 'sharc: the ADSP-2146x SHARC core: decoder, disassembler and executor (SISD and SIMD, both processing
+      elements, 32/40-bit floating point, DAGs with circular buffers and bit reversal, program sequencer, loop and
+      status stacks, interrupts, core timer). Coverage: core state, register bits, 40-bit float ALU, multiplier
+      (80-bit MR, SAT/RND), shifter with bit FIFO, DAGs (circular, bit reverse), stacks, sequencer with delay slots,
+      loops, interrupts, timer, SIMD moves, internal memory map and aliasing; PGR example tests. No README yet.'
+    tags:
+    - crate:sharc
+  - id: FU-ADSP2146X
+    name: ADSP-2146x peripherals
+    group: FG-SIM-CHIPS
+    prose: 'adsp2146x: SHARC on-chip peripherals: PICR, PMCTL/PLL, SPI/SPIB, IOP DMA, SRU/SRU2, DAI/DPI, SPORT0-7,
+      PCG, ASRC, S/PDIF, timers, UART, TWI, link ports, MTM, FIR/IIR/FFT accelerators, external port (AMI, DDR2),
+      and SPI-slave boot per the loader manual. Coverage: DMA, IRQ, SRU, system registers, SPI and SPI slave boot,
+      MTM, PCG A-D, SPORT0-7 (standard, I2S, left-justified, TDM, packed, DMA chaining, companding) with frame-level
+      audio exchange. Not modelled: DMA arbitration, pin electrical behaviour. Open questions: 34.'
+    tags:
+    - crate:adsp2146x
+  - id: FU-LPC43XX
+    name: LPC4350 peripherals
+    group: FG-SIM-CHIPS
+    prose: 'lpc43xx: LPC4350 peripherals: CGU/CCU/RGU/CREG, SCU, GPIO, UARTs, SSP, GPDMA, timers, RIT, ADC, LCD,
+      SD/MMC with IDMAC, I2S, USB0/USB1 device controller, EMC/SDRAM, SPIFI, and the documented boot ROM behaviour
+      by high-level emulation. Coverage: CGU/CCU, RGU, CREG, SCU and pins, GPIO/PINT/GINT, UARTs, SSP, GPDMA, Timer0-3,
+      RIT, SD/MMC with IDMAC, EMC (SDRAM init and refresh), chip aggregate (decode, clock/reset distribution, DMAMUX,
+      M4/M0 IRQ maps), snapshots; SCT, SPIFI, LCD, I2C, I2S, ADC, WWDT, RTC are register stubs reporting unimpl.
+      Open questions: 22 (plus 19 for USB). USB0/USB1 device controller: dQH/dTD engine, prime/flush/complete, response
+      matrices, toggles, NYET/PING, ZLT, iso, bus reset and HS chirp, suspend/resume (19 tests).'
+    tags:
+    - crate:lpc43xx
+  - id: FU-LPC40XX
+    name: Panel MCU peripherals
+    group: FG-SIM-CHIPS
+    prose: 'lpc40xx: the panel MCU (LPC177x/LPC407x class) peripherals: SYSCON, IOCON, GPIO, UART, I2C, timers,
+      ADC, flash with the IAP/ISP ROM behaviour by high-level emulation. Coverage: memory map, SYSCON (PLLs, PCONP,
+      resets), IOCON, GPIO, UART0-4, I2C master, SSP master, Timer0-3, PWM, ADC, flash with IAP HLE, boot-ROM decision
+      and ISP HLE over UART0, CRP; unmodelled blocks report unimpl; timing bounds listed in the README. Open questions:
+      30.'
+    tags:
+    - crate:lpc40xx
+  - id: FU-DEVICES
+    name: Off-chip devices
+    group: FG-SIM-CHIPS
+    prose: 'devices: eMMC card (JEDEC), SDRAM and DDR2 arrays, LCD panel to frame buffer, converters and codecs,
+      LED drivers, touch, switch and encoder inputs, expression pedal. Coverage: eMMC, SDRAM (JEDEC init and refresh
+      checks), SPI NOR (SFDP, quad), LCD panel with PNG, copy-on-write store, panel switches and encoders, touch
+      controller, LED mux observer, snapshots. Open questions: 22.'
+    tags:
+    - crate:devices
+  - id: FU-BOARD
+    name: Board wiring
+    group: FG-SIM-INTEGRATION
+    prose: 'board: the Helix LT wiring per the open-helixlt specifications (which pin of which chip goes where),
+      the reset and clock tree, and the glue between CPUs and peripherals (memory access for DMA, interrupt lines,
+      events). Coverage: netlist from the specs (each net cites its table), HelixBoard with stand-ins for absent
+      chips, host chip glue (LPC4350 with M4/M0, memories, eMMC, resident-loader HLE), panel chip glue, converters
+      with WAV, switch mux, terminal, observer, package reader, factory eMMC layout, image formats, scripted inputs.
+      DSP chip glue pending.'
+    tags:
+    - crate:board
+  - id: FU-COSIM
+    name: Co-simulation loop
+    group: FG-SIM-INTEGRATION
+    prose: 'The loop in the board crate that advances every chip in quanta (default 1 us, shorter near a pending
+      cross-chip event) in a fixed order on picosecond global time, delivers timestamped signals and calls synchronous
+      peers directly, so runs are bit-reproducible. Coverage: quantum loop on ps time, Chip trait, nets with drive
+      resolution, exact-time delivery, synchronous calls that catch the peer up, snapshot/restore, idle skipping,
+      signal trace. Documented in: docs/performance.md (measurements, hot spots, speed-ups under ADR-SIM-PERF-EQUIVALENCE).'
+    tags:
+    - crate:board
+    - module:cosim
+  - id: FU-GDB
+    name: GDB remote stubs
+    group: FG-SIM-INTEGRATION
+    prose: 'One GDB remote serial protocol stub per simulated core (M4, M0, DSP 1, DSP 2, panel MCU): registers,
+      memory, breakpoints, watchpoints, single step and continue, with the whole board halted while any core is
+      stopped. Coverage: --gdb option parsed; stubs not implemented yet.'
+    tags:
+    - crate:helixlt-sim
+    - module:gdb
+  - id: FU-USBIP
+    name: USB/IP server
+    group: FG-SIM-FRONTEND
+    prose: 'usbip: the host end of the simulated USB cable. UsbHost (root port and scheduler in simulated time:
+      reset, chirp, SOF, control/bulk/interrupt/iso transactions, PING, high-bandwidth iso, toggles, suspend/resume/remote
+      wakeup); TestHost helpers (enumeration, UAC2 clock, MIDI, vendor exchange); the USB/IP 0x0111 server (Exporter,
+      polled by the board loop, input log and replay) and client; packet traces as text and pcap LINKTYPE_USB_2_0;
+      ModelDevice, our own chapter-9 test device. Verified by host-vs-model-device tests, USB/IP over TCP tests,
+      an LPC43xx controller end-to-end test and a Linux vhci-hcd attach (snd-usb-audio and MIDI bind). Not modelled:
+      bus-state timing, bit stuffing. Coverage: host, test host, USB/IP server with replay and client, pcap traces,
+      model device; Linux kernel attach passed. Open questions: 3.'
+    tags:
+    - crate:usbip
+  - id: FU-CLI
+    name: Simulator command line
+    group: FG-SIM-FRONTEND
+    prose: 'helixlt-sim: load an update package or own images, run, attach audio (WAV in and out, later JACK/PipeWire),
+      USB/IP, screenshots, scripted inputs, traces and the GDB stubs. Coverage: helixlt-sim info, mkemmc, run (package,
+      eMMC, per-chip images, time limit, scripted inputs, WAV in/out, UART routing, LCD PNG, GDB ports, USB/IP,
+      quantum, signal trace). Documented in: docs/user-guide.md.'
+    tags:
+    - crate:helixlt-sim
+  - id: FU-TOOLS
+    name: Developer tools
+    group: FG-SIM-TOOLS
+    prose: 'tools: sharc-dis, sharc-as (the open assembler for own DSP code, until the open-sharc-toolchain replaces
+      it) and image/package tools. Coverage: sharc-dis over the toolchain''s sharc-isa. No README yet.'
+    tags:
+    - crate:tools
+  - id: FU-SIM-POLICY
+    name: Repository policy checks
+    group: FG-SIM-TOOLS
+    prose: 'repo-policy: tests run in CI that check the repository against its own rules: the licence of every package and file, the LICENSE text,
+      every registry dependency recorded in docs/third-party.md, no vendor or vendor-product names (by hash), no
+      firmware images, vendor tool output, captures, impulse responses or build directories, and a source citation
+      in every modelling source file (exempt files listed with reasons).'
+    tags:
+    - crate:repo-policy
+  contract:
+    provides:
+    - id: CAP-SIM-FIDELITY
+      kind: capability
+      note: Execute firmware with the behaviour the public manuals define - instruction-exact cores, register-exact
+        peripherals and cycle-approximate timing within stated bounds - and report every unmodelled behaviour instead
+        of guessing.
+    - id: CAP-SIM-DETERMINISM
+      kind: capability
+      note: Produce bit-identical results for identical firmware, inputs, configuration and simulator version.
+    - id: CAP-SIM-USER-FIRMWARE
+      kind: capability
+      note: Run whatever firmware the user supplies (an update package they own or their own builds) through the
+        board's real boot path, without vendor files in the repository or the build.
+    - id: CAP-SIM-OBSERVABILITY
+      kind: capability
+      note: Make everything observable - instruction, peripheral and signal traces, the display and a GDB stub per
+        core.
+    - id: CAP-SIM-AUDIO
+      kind: capability
+      note: Feed audio into the board's inputs and record its outputs, from files and later live audio.
+    - id: CAP-SIM-USB
+      kind: capability
+      note: Expose the simulated USB device to the developer's PC over USB/IP and to an in-process test host.
+    - id: CAP-SIM-PROVENANCE
+      kind: capability
+      note: Contain only behaviour derived from public documentation and the open-helixlt specifications, each behaviour
+        citing its source.
+    - id: CAP-SIM-CONFIDENCE
+      kind: capability
+      note: Let a developer validate firmware here before it touches a unit, with 99.9 % confidence that what runs
+        correctly here runs correctly on the unit.
+  actors:
+  - id: ACT-FW-DEVELOPER
+    name: Firmware developer
+    description: Builds host, DSP or panel firmware and runs, traces and debugs it in the simulator.
+  - id: ACT-OWNER
+    name: Project owner
+    description: Decides when firmware may be loaded on a real unit; owns the confidence target.
+  - id: ACT-MAINTAINER
+    name: Simulator maintainer
+    description: Writes and verifies the chip models from the public manuals.
+  - id: ACT-PC-HOST
+    name: Developer PC USB host
+    description: The PC's USB stack and applications that attach the simulated device over USB/IP.
+  - id: ACT-GDB-CLIENT
+    name: GDB client
+    description: A debugger connected to one core's GDB remote stub.
+  referencedElements:
+  - id: REF-ARMV7M-ARM
+    kind: standard
+    name: Armv7-M Architecture Reference Manual
+    publisher: Arm
+  - id: REF-ARMV6M-ARM
+    kind: standard
+    name: Armv6-M Architecture Reference Manual
+    publisher: Arm
+  - id: REF-CORTEX-TRM
+    kind: standard
+    name: Cortex-M4 and Cortex-M0 Technical Reference Manuals
+    publisher: Arm
+  - id: REF-UM10503
+    kind: standard
+    name: UM10503 LPC43xx User Manual
+    publisher: NXP
+  - id: REF-UM10562
+    kind: standard
+    name: UM10562 LPC408x/407x and UM10470 LPC178x/177x User Manuals
+    publisher: NXP
+  - id: REF-SHARC-PGR
+    kind: standard
+    name: SHARC Processor Programming Reference rev 2.4
+    publisher: Analog Devices
+  - id: REF-ADSP2146X-HWR
+    kind: standard
+    name: ADSP-214xx SHARC Hardware Reference rev 1.1, ADSP-21467/21469 data sheet, loader manual
+    publisher: Analog Devices
+  - id: REF-JEDEC-EMMC
+    kind: standard
+    name: JEDEC eMMC (JESD84)
+    publisher: JEDEC
+  - id: REF-USB
+    kind: standard
+    name: USB 2.0, USB Audio 2.0, USB MIDI 1.0 and the USB/IP protocol
+    publisher: USB-IF and the Linux kernel project
+  - id: REF-GDB-RSP
+    kind: standard
+    name: GDB Remote Serial Protocol
+    publisher: GNU Project
+  - id: REF-OPEN-HELIXLT-SPECS
+    kind: specification
+    name: open-helixlt specifications (board facts, boot and update scheme)
+    publisher: open-helixlt
+  - id: REF-UNICORN
+    kind: external-tool
+    name: Unicorn CPU emulator (GPL-2.0), dev-time differential oracle only
+    publisher: Unicorn Engine project
+  interfaces:
+  - id: IF-SIGNALS
+    name: Inter-chip signals
+    protocol: Rust API (sim-core signal types and peer traits)
+    owner: FU-SIM-CORE
+  - id: IF-CPU-PORT
+    name: CPU port of a peripheral crate
+    protocol: Rust traits defined per peripheral crate (memory access for DMA, interrupt lines, events)
+    owner: FU-BOARD
+  - id: IF-TRACE
+    name: Trace stream
+    protocol: Text and binary trace records with simulated time
+    owner: FU-SIM-CORE
+  - id: IF-GDB-RSP
+    name: GDB remote stub
+    protocol: GDB Remote Serial Protocol over TCP, one port per core
+    owner: FU-GDB
+  - id: IF-USBIP
+    name: USB/IP server
+    protocol: USB/IP over TCP (port 3240)
+    owner: FU-USBIP
+  - id: IF-CLI
+    name: helixlt-sim command line
+    protocol: CLI arguments and scenario files
+    owner: FU-CLI
+  - id: IF-AUDIO-IO
+    name: Audio in and out
+    protocol: WAV files per input and output; later JACK or PipeWire
+    owner: FU-CLI
+  - id: IF-FIRMWARE-LOAD
+    name: Firmware loading
+    protocol: Update package, ELF or raw images per chip
+    owner: FU-CLI
+  - id: IF-SNAPSHOT-FILE
+    name: Snapshot and checkpoint files
+    protocol: --save-snapshot, --load-snapshot and --checkpoint files (board sections, USB/IP section USBX)
+    owner: FU-CLI
+  - id: IF-WEB-UI
+    name: Web front end
+    protocol: HTTP and WebSocket (--web ADDR); page inputs as script lines, LCD tiles, audio and status out
+    owner: FU-CLI
+  - id: IF-SIM-KERNEL
+    name: Simulation kernel
+    protocol: 'Rust API of sim-core: picosecond time, clocks, the event scheduler and the unmodelled-behaviour policy'
+    owner: FU-SIM-CORE
+  - id: IF-ARMV7M-CORE
+    name: Cortex-M core
+    protocol: 'Rust API of armv7m: core state, step and run, and the bus trait the board implements'
+    owner: FU-ARMV7M
+  - id: IF-SHARC-CORE
+    name: SHARC core
+    protocol: 'Rust API of sharc: decoder, disassembler, core state, step and run, and the memory bus trait the board implements'
+    owner: FU-SHARC
+  - id: IF-ADSP2146X-PERIPH
+    name: ADSP-2146x peripherals
+    protocol: 'Rust API of adsp2146x: IOP register access, DMA, interrupts and serial ports of one DSP'
+    owner: FU-ADSP2146X
+  - id: IF-LPC43XX-PERIPH
+    name: LPC43xx peripherals
+    protocol: 'Rust API of lpc43xx: register access, DMA, interrupts and pins of the host chip'
+    owner: FU-LPC43XX
+  - id: IF-LPC40XX-PERIPH
+    name: LPC40xx peripherals
+    protocol: 'Rust API of lpc40xx: register access, interrupts and pins of the panel MCU'
+    owner: FU-LPC40XX
+  - id: IF-DEVICE-MODELS
+    name: Board device models
+    protocol: 'Rust API of devices: eMMC, SDRAM and DDR2 arrays, LCD panel, converters, LED drivers and inputs'
+    owner: FU-DEVICES
+  - id: IF-BOARD
+    name: Board
+    protocol: 'Rust API of board: build the board from firmware images and options, step it, read and write core state, snapshots'
+    owner: FU-BOARD
+  - id: IF-COSIM-RUN
+    name: Co-simulation run
+    protocol: 'Rust API of the board''s co-simulation loop: run for a time or until a stop, and the end-of-run report'
+    owner: FU-COSIM
+  - id: IF-TOOLS-CLI
+    name: SHARC tools command line
+    protocol: sharc-dis and sharc-as command lines and the image tools
+    owner: FU-TOOLS
+  - id: IF-ARMV7M-ARCH
+    name: Armv7-M architecture
+    protocol: Instruction set, exception model and system registers as the Armv7-M ARM defines them
+    owner: REF-ARMV7M-ARM
+  - id: IF-ARMV6M-ARCH
+    name: Armv6-M architecture
+    protocol: Instruction set and exception model as the Armv6-M ARM defines them
+    owner: REF-ARMV6M-ARM
+  - id: IF-CORTEX-M-IMPL
+    name: Cortex-M4 and Cortex-M0 implementation
+    protocol: Instruction cycle counts and implementation-defined registers of the technical reference manuals
+    owner: REF-CORTEX-TRM
+  - id: IF-SHARC-ARCH
+    name: SHARC architecture
+    protocol: Instruction set, register file, DAGs, sequencer and interrupts as the SHARC Programming Reference defines them
+    owner: REF-SHARC-PGR
+  - id: IF-ADSP2146X-HW
+    name: ADSP-2146x hardware
+    protocol: Peripheral registers, DMA and the boot stream format of the hardware reference and loader manual
+    owner: REF-ADSP2146X-HWR
+  - id: IF-LPC43XX-HW
+    name: LPC43xx hardware
+    protocol: Peripheral registers, memory map and boot behaviour of UM10503
+    owner: REF-UM10503
+  - id: IF-LPC40XX-HW
+    name: LPC40xx and LPC178x hardware
+    protocol: Peripheral registers, memory map and IAP/ISP behaviour of UM10562 and UM10470
+    owner: REF-UM10562
+  - id: IF-EMMC-BUS
+    name: eMMC bus protocol
+    protocol: Commands, responses, registers and data transfer of JESD84
+    owner: REF-JEDEC-EMMC
+  - id: IF-HELIXLT-BOARD-FACTS
+    name: Helix LT board facts
+    protocol: Wiring, memory maps, boot and update scheme of the open-helixlt specifications
+    owner: REF-OPEN-HELIXLT-SPECS
+  - id: IF-USB-PROTOCOLS
+    name: USB protocols
+    protocol: USB 2.0 device framework, USB Audio 2.0 and USB MIDI classes, and the USB/IP wire protocol
+    owner: REF-USB
+  - id: IF-GDB-RSP-PACKETS
+    name: GDB remote serial protocol packets
+    protocol: Packet framing, commands and replies of the GDB Remote Serial Protocol
+    owner: REF-GDB-RSP
+  - id: IF-UNICORN-ORACLE
+    name: Unicorn emulator API
+    protocol: The emulator API the dev-time differential harness drives, outside the repository and the build
+    owner: REF-UNICORN
+  dataObjects:
+  - id: DO-FIRMWARE
+    name: User firmware images
+    termRef: TERM-FIRMWARE
+  - id: DO-TRACE
+    name: Trace records
+    termRef: TERM-TRACE
+  - id: DO-AUDIO-FRAME
+    name: Audio frame signal
+    termRef: TERM-AUDIO-FRAME
+  - id: DO-SIGNAL
+    name: Inter-chip signal
+    termRef: TERM-SIGNAL
+  - id: DO-BUS-ACCESS
+    name: Bus access
+    termRef: TERM-BUS-ACCESS
+  - id: DO-CORE-STATE
+    name: Core state
+    termRef: TERM-CORE-STATE
+  - id: DO-USB-TRANSFER
+    name: USB transfer
+    termRef: TERM-USB-TRANSFER
+  - id: DO-UNIMPL-REPORT
+    name: Unmodelled-behaviour report
+    termRef: TERM-UNIMPL
+  - id: DO-SNAPSHOT
+    name: Board snapshot
+    termRef: TERM-SNAPSHOT
+  - id: DO-PAGE-INPUT
+    name: Web page input
+    termRef: TERM-PAGE-INPUT
+  deploymentTargets:
+  - id: DEP-DEV-PC
+    name: Developer PC (Linux, Rust stable)
+    environment: development
+  hardwareItems:
+  - id: HW-BOARD
+    name: Helix LT board (simulated)
+    kind: lru
+    description: The board the simulator models, per the open-helixlt specifications.
+  - id: HW-HOST-MCU
+    name: Host controller LPC4350 (Cortex-M4F + Cortex-M0)
+    kind: processor
+    partNumber: LPC4350
+    supplier: NXP
+    description: Host controller at 204 MHz with external SDRAM, eMMC on SD/MMC, LCD controller, USB0.
+  - id: HW-DSP1
+    name: DSP 1 (ADSP-21469)
+    kind: processor
+    partNumber: ADSP-21469
+    supplier: Analog Devices
+    description: Takes all audio inputs; booted from the host over SPI.
+  - id: HW-DSP2
+    name: DSP 2 (ADSP-21469)
+    kind: processor
+    partNumber: ADSP-21469
+    supplier: Analog Devices
+    description: Drives all audio outputs; fed from DSP 1 over a link port.
+  - id: HW-PANEL-MCU
+    name: Panel controller (LPC177x/LPC407x class)
+    kind: processor
+    supplier: NXP
+    description: On the host's USART0; LED rings, touch, knobs and joystick.
+  - id: HW-EMMC
+    name: eMMC
+    kind: storage
+    description: On the host's SD/MMC controller.
+  - id: HW-LCD
+    name: 800x480 LCD
+    kind: display
+    description: 16 bpp on the host's LCD controller.
+  - id: HW-CONVERTERS
+    name: Audio converters
+    kind: converter
+    description: Analog and digital inputs and outputs around the DSPs.
+  hardwareInterfaces:
+  - id: HWI-HOST-DSP-SPI
+    name: Host SSP0/SSP1 to DSP SPI
+    busType: SPI
+    from: HW-HOST-MCU
+    to: HW-DSP1
+    direction: bidirectional
+    description: Boot and message link; SSP0 to DSP 1 (SSP1 to DSP 2 is HWI-HOST-DSP2-SPI).
+  - id: HWI-HOST-DSP-I2S
+    name: Host I2S0 to DSPs
+    busType: I2S
+    from: HW-HOST-MCU
+    to: HW-DSP1
+    direction: bidirectional
+    description: USB audio, 8 channels each way.
+  - id: HWI-DSP-LINK
+    name: DSP 1 to DSP 2 link port
+    busType: link-port
+    from: HW-DSP1
+    to: HW-DSP2
+    direction: outbound
+  - id: HWI-HOST-PANEL-UART
+    name: Host USART0 to panel MCU
+    busType: UART
+    from: HW-HOST-MCU
+    to: HW-PANEL-MCU
+    direction: bidirectional
+    description: 250 000 baud.
+  - id: HWI-HOST-EMMC
+    name: Host SD/MMC to eMMC
+    busType: MMC
+    from: HW-HOST-MCU
+    to: HW-EMMC
+    direction: bidirectional
+  - id: HWI-HOST-LCD
+    name: Host LCD controller to panel
+    busType: RGB
+    from: HW-HOST-MCU
+    to: HW-LCD
+    direction: outbound
+  - id: HWI-CONVERTERS-DSP
+    name: Converters to DSPs
+    busType: TDM
+    from: HW-CONVERTERS
+    to: HW-DSP1
+    direction: bidirectional
+  - busType: SPI
+    description: Boot and message link; SSP1 to DSP 2 (spec 03 §2).
+    direction: bidirectional
+    from: HW-HOST-MCU
+    id: HWI-HOST-DSP2-SPI
+    name: Host SSP1 to DSP 2 SPI
+    to: HW-DSP2
+  - busType: TDM
+    description: Audio frames between the converters and the DSP 2 serial ports (spec 05 §1); the slot routing
+      is set by the DSP firmware.
+    direction: bidirectional
+    from: HW-DSP2
+    id: HWI-DSP2-CONVERTERS
+    name: DSP 2 to converters
+    to: HW-CONVERTERS
+  composition:
+    subsystems:
+    - id: SUB-SHARC-TOOLCHAIN
+      name: open-sharc-toolchain
+      dependency: tc
+      publication: public
+      description: The SHARC toolchain whose sharc-isa crate the simulator's SHARC core and tools use.

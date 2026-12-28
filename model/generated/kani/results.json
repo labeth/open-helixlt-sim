@@ -1,0 +1,85 @@
+{
+  "schema": "engmod-kani-results/1",
+  "kaniVersion": "0.68.0",
+  "cbmcVersion": "6.11.0",
+  "harnesses": [
+    {
+      "crate": "sharc",
+      "crateDir": "../crates/sharc",
+      "harness": "proofs::circular_modify_stays_in_buffer",
+      "file": "../crates/sharc/src/proofs.rs",
+      "line": 16,
+      "verdict": "successful",
+      "checks": 17,
+      "failedChecks": 0,
+      "unreachableChecks": 0,
+      "covers": {
+        "total": 3,
+        "satisfied": 3,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "sourceSha256": "84da8f1c80a98db78f1d7d18c1886e560d5315c474f7854d0a5c22eabec54bdf"
+    },
+    {
+      "crate": "sharc",
+      "crateDir": "../crates/sharc",
+      "harness": "proofs::internal_address_resolves_inside_a_block",
+      "file": "../crates/sharc/src/proofs.rs",
+      "line": 73,
+      "verdict": "successful",
+      "checks": 52,
+      "failedChecks": 0,
+      "unreachableChecks": 0,
+      "covers": {
+        "total": 3,
+        "satisfied": 3,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 2,
+      "unwindSource": "attribute",
+      "sourceSha256": "84da8f1c80a98db78f1d7d18c1886e560d5315c474f7854d0a5c22eabec54bdf"
+    },
+    {
+      "crate": "usbip",
+      "crateDir": "../crates/usbip",
+      "harness": "proofs::parse_cmd_iso_descriptor",
+      "file": "../crates/usbip/src/proofs.rs",
+      "line": 52,
+      "verdict": "successful",
+      "checks": 483,
+      "failedChecks": 0,
+      "unreachableChecks": 6,
+      "covers": {
+        "total": 2,
+        "satisfied": 2,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 3,
+      "unwindSource": "attribute",
+      "sourceSha256": "482ab56d8a24b49063856c485561aee3a0dd39436c3e0a90389ac1fb0b6ef386"
+    },
+    {
+      "crate": "usbip",
+      "crateDir": "../crates/usbip",
+      "harness": "proofs::parse_cmd_short_message",
+      "file": "../crates/usbip/src/proofs.rs",
+      "line": 38,
+      "verdict": "successful",
+      "checks": 481,
+      "failedChecks": 0,
+      "unreachableChecks": 12,
+      "covers": {
+        "total": 2,
+        "satisfied": 2,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 6,
+      "unwindSource": "attribute",
+      "sourceSha256": "482ab56d8a24b49063856c485561aee3a0dd39436c3e0a90389ac1fb0b6ef386"
+    }
+  ]
+}

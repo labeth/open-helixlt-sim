@@ -1,0 +1,21 @@
+[package]
+name = "usbip"
+description = "USB/IP server, in-process USB test host and packet trace for the Helix LT simulator"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+postcard = { version = "1", default-features = false, features = ["use-std"], optional = true }
+sim-core = { path = "../sim-core" }
+
+[dev-dependencies]
+lpc43xx = { path = "../lpc43xx" }
+
+[features]
+# Serialisable state (serde derives) for snapshots to file.
+snapshot = ["dep:serde", "dep:postcard", "sim-core/snapshot", "lpc43xx/snapshot"]
+
+[lints]
+workspace = true

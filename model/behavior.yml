@@ -1,0 +1,2149 @@
+schemaVersion: 3
+behavior:
+  events:
+  - id: EVT-RUN
+    name: Run or continue
+    description: The CLI starts the board or a GDB client continues.
+    requirements: [REQ-SIM-030, REQ-SIM-043]
+  - id: EVT-DEBUG-STOP
+    name: Debug stop
+    description: Breakpoint, watchpoint, single step or GDB interrupt on any core.
+    requirements: [REQ-SIM-043, REQ-SIM-044]
+  - id: EVT-UNIMPL-ACCESS
+    name: Unmodelled access
+    description: Firmware touched an instruction, register or mode the simulator does not model.
+    requirements: [REQ-SIM-009]
+  - id: EVT-GDB-ATTACH
+    name: GDB client attaches
+    description: A GDB client connects to a core's port; the stub stops that core (helixlt-sim gdb_service).
+    requirements: [REQ-SIM-043, REQ-SIM-044]
+  - id: EVT-GDB-DETACH
+    name: GDB client detaches
+    description: The GDB client sends detach or kill; the stub lets the core run again and closes.
+    requirements: [REQ-SIM-043]
+  - id: EVT-GDB-DROP
+    name: GDB connection lost
+    description: The GDB connection closes or breaks without a detach or kill packet; the catalog event
+      EVT-GDB-DROP.
+    requirements: [REQ-SIM-043, REQ-SIM-047]
+  - id: EVT-STOP-REQUEST
+    name: Stop requested
+    description: SIGINT or SIGTERM, or a scripted stop step; the catalog event EVT-STOP-REQUEST.
+    requirements: [REQ-SIM-034]
+  - id: EVT-RUN-ENDS
+    name: Run ends
+    description: The time limit is reached, the host firmware exits through semihosting, or the web window closes;
+      the catalog event EVT-RUN-ENDS.
+    requirements: [REQ-SIM-080]
+  - id: EVT-POWER-CUT
+    name: Power cut
+    description: A scripted powercut step, or the eMMC cut-after-writes count is reached; the catalog event
+      EVT-POWER-CUT.
+    requirements: [REQ-SIM-033]
+  - id: EVT-RUN-RESUMED
+    name: Run resumed from a checkpoint
+    description: The run starts from a snapshot or checkpoint file taken with no USB/IP client attached; the catalog
+      event EVT-RUN-RESUMED.
+    requirements: [REQ-SIM-026]
+  - id: EVT-RUN-RESUMED-SESSION
+    name: Run resumed from a checkpoint taken during a USB/IP session
+    description: The run starts from a checkpoint whose USB/IP section records an attached client.
+    requirements: [REQ-SIM-026, REQ-SIM-027]
+  - id: EVT-WEB-PAUSE
+    name: Web page pauses
+    description: A web page sends `web pause on`.
+    requirements: [REQ-SIM-046]
+  - id: EVT-WEB-CONTINUE
+    name: Web page continues
+    description: A web page sends `web pause off`.
+    requirements: [REQ-SIM-046]
+  - id: EVT-CHECKPOINT-DUE
+    name: Checkpoint due
+    description: The checkpoint interval passed, or SIGUSR1 or the request file asked for one; the catalog event
+      EVT-CHECKPOINT-DUE.
+    requirements: [REQ-SIM-024]
+  - id: EVT-USB-TRANSFER-START
+    name: USB transfer starts
+    description: A client URB, an enumeration request or a client's port reset is handed to the USB host model.
+    requirements: [REQ-SIM-025]
+  - id: EVT-USB-TRANSFER-END
+    name: USB transfer ends
+    description: The last transfer in flight completes; the exporter is quiescent again.
+    requirements: [REQ-SIM-025]
+  - id: EVT-USB-PORT-ENABLED
+    name: USB port enabled
+    description: The host model's root port finished its reset and is enabled.
+    requirements: [REQ-SIM-060]
+  - id: EVT-USB-ENUM-DONE
+    name: Enumeration finished
+    description: The last enumeration request of the exporter completed.
+    requirements: [REQ-SIM-060, REQ-SIM-063]
+  - id: EVT-USB-ENUM-FAILED
+    name: Enumeration request failed
+    description: An enumeration request completed with an error; the exporter resets the port.
+    requirements: [REQ-SIM-060]
+  - id: EVT-USB-DEVICE-LOST
+    name: USB device lost
+    description: The root port is off, powered or debouncing again; the catalog event EVT-USB-DEVICE-LOST.
+    requirements: [REQ-SIM-065]
+  - id: EVT-USBIP-IMPORT
+    name: USB/IP import
+    description: A client sends OP_REQ_IMPORT for the exported bus id (or a replayed open).
+    requirements: [REQ-SIM-060, REQ-SIM-064]
+  - id: EVT-USBIP-CLOSE
+    name: USB/IP connection closed
+    description: The client's connection closes or sends an unparsable command.
+    requirements: [REQ-SIM-060]
+  - id: EVT-USBIP-SUBMIT
+    name: USB/IP submit
+    description: The attached client sends USBIP_CMD_SUBMIT.
+    requirements: [REQ-SIM-060, REQ-SIM-063]
+  - id: EVT-USBIP-PORT-RESET
+    name: Client port reset
+    description: The attached client submits SET_FEATURE(PORT_RESET), the stub's reset request; the catalog event
+      EVT-USBIP-PORT-RESET.
+    requirements: [REQ-SIM-060, REQ-SIM-066]
+  - id: EVT-USB-URB-COMPLETE
+    name: Client URB completes
+    description: The host model completes a client URB; the exporter sends RET_SUBMIT.
+    requirements: [REQ-SIM-060]
+  - id: EVT-DSP-RESET-ASSERT
+    name: DSP reset asserted
+    description: The DSP's RESET input goes low.
+    requirements: [REQ-SIM-035]
+  - id: EVT-DSP-RESET-RELEASE
+    name: DSP reset released
+    description: The DSP's RESET input rises; the catalog event EVT-DSP-RESET-RELEASE.
+    requirements: [REQ-SIM-036]
+  - id: EVT-DSP-SPI-BOOT
+    name: DSP boot kernel loaded
+    description: The boot DMA of the strapped mode completes and its interrupt wakes the core from boot idle
+      (SPI slave boot, HWR 24-9, 24-10); the catalog event EVT-DSP-SPI-BOOT.
+    requirements: [REQ-SIM-015]
+  - id: EVT-DSP-READY-DRIVE
+    name: DSP drives its ready line
+    description: The DSP firmware drives the board's ready pin (spec 03 §2).
+    requirements: [REQ-SIM-017]
+  - id: EVT-DSP-HALT
+    name: DSP halts outside strict mode
+    description: The SHARC run ends with Halt or EMUIDLE while strict mode is off; the catalog event EVT-DSP-HALT.
+    requirements: [REQ-SIM-037]
+  - id: EVT-CORE-RELEASE
+    name: Host core released
+    description: The boot ROM HLE (or a direct image load) starts the M4, or the M4 releases the M0APP reset (RGU).
+    requirements: [REQ-SIM-016, REQ-SIM-014]
+  - id: EVT-CORE-RESET-ASSERT
+    name: Host core reset asserted
+    description: The M4 asserts the M0APP reset (RGU RESET_CTRL).
+    requirements: [REQ-SIM-016]
+  - id: EVT-SYSRESETREQ
+    name: Host core reset request
+    description: A core writes AIRCR.SYSRESETREQ or the M4 core reset is asserted; the catalog event EVT-SYSRESETREQ.
+    requirements: [REQ-SIM-038]
+  - id: EVT-SHC-READ-MISS
+    name: Cache read miss
+    description: A read (data or instruction fetch) outside L1 misses the cache and the line is allocated to this slot.
+    requirements: [REQ-SIM-100, REQ-SIM-102]
+  - id: EVT-SHC-WRITE-MISS
+    name: Cache write miss
+    description: A data write outside L1 misses the cache and the line is allocated to this slot (write-allocate).
+    requirements: [REQ-SIM-100]
+  - id: EVT-SHC-WRITE
+    name: Cache write hit
+    description: A data write hits the line in this slot.
+    requirements: [REQ-SIM-100]
+  - id: EVT-SHC-EVICT
+    name: Cache line replaced
+    description: A miss in the set selects this slot's valid line for replacement (LRU, way locks honoured).
+    requirements: [REQ-SIM-100]
+  - id: EVT-SHC-LOCK
+    name: Way lock set
+    description: SHL1C_CFG sets the lock bit of this slot's way.
+    requirements: [REQ-SIM-100, REQ-SIM-101]
+  - id: EVT-SHC-UNLOCK
+    name: Way lock cleared
+    description: SHL1C_CFG clears the lock bit of this slot's way.
+    requirements: [REQ-SIM-100, REQ-SIM-101]
+  - id: EVT-SHC-INVALIDATE
+    name: Cache invalidation
+    description: SHL1C_CFG sets the cache's invalidate bit without its write-back bit.
+    requirements: [REQ-SIM-101]
+  - id: EVT-SHC-WBI
+    name: Cache write-back invalidation
+    description: SHL1C_CFG sets the cache's invalidate and write-back bits.
+    requirements: [REQ-SIM-101]
+  - id: EVT-SEC-SOURCE
+    name: SEC source asserted
+    description: A system event source (peripheral input with SEN, or SEC_RAISE) asserts; sec.rs Sec::assert_source.
+    requirements: [REQ-SIM-105]
+  - id: EVT-SEC-ACK
+    name: SEC interrupt acknowledged
+    description: The core writes SHDBG_SECI_ID or SEC_CSID0.
+    requirements: [REQ-SIM-105]
+  - id: EVT-SEC-END
+    name: SEC interrupt ended
+    description: The core writes an active source's SID to SEC_END.
+    requirements: [REQ-SIM-105]
+  - id: EVT-DMC-ACCESS-IDLE
+    name: DDR3 access to an idle bank
+    description: An external-memory access of a SHARC+ core reaches a bank of DMC0 with no open row.
+    requirements: [REQ-SIM-104]
+  - id: EVT-DMC-ROW-HIT
+    name: DDR3 access to the open row
+    description: An access reaches its bank's open row.
+    requirements: [REQ-SIM-104]
+  - id: EVT-DMC-ROW-MISS
+    name: DDR3 access to another row
+    description: An access reaches a bank whose open row is another one.
+    requirements: [REQ-SIM-104]
+  - id: EVT-DMC-REFRESH
+    name: New refresh interval
+    description: An access falls into a later tREF interval than the last one seen (the auto-refresh closed every row).
+    requirements: [REQ-SIM-104]
+  - id: EVT-DMC-INIT
+    name: DMC initialisation command
+    description: A write of DMC_CTL with INIT restarts the refresh clock and closes every row.
+    requirements: [REQ-SIM-104]
+  flows:
+  - id: FLOW-RUN-USER-FIRMWARE
+    title: Run user firmware
+    kind: control
+    direction: internal
+    frequency: on-demand
+    description: A developer loads own or owned firmware and runs the board through its real boot path.
+    steps:
+    - id: S1
+      ref: ACT-FW-DEVELOPER
+      kind: user_action
+      action: Start helixlt-sim with an update package or per-chip images
+      interfaceRef: IF-CLI
+      dataRefs:
+      - DO-FIRMWARE
+      next:
+      - S2
+    - id: S2
+      ref: FU-CLI
+      kind: system_action
+      action: Place images on the simulated boot media (eMMC, flash) and build the board
+      interfaceRef: IF-FIRMWARE-LOAD
+      dataIn:
+      - DO-FIRMWARE
+      next:
+      - S3
+    - id: S3
+      ref: FU-LPC43XX
+      kind: system_action
+      action: Host boot ROM behaviour (HLE) loads the host image from the boot media
+      interfaceRef: IF-EMMC-BUS
+      dataIn:
+      - DO-FIRMWARE
+      next:
+      - S4
+    - id: S4
+      ref: FU-ADSP2146X
+      kind: system_action
+      action: Host firmware boots each DSP over SPI slave boot per the loader manual
+      interfaceRef: IF-ADSP2146X-HW
+      dataIn:
+      - DO-FIRMWARE
+      next:
+      - S5
+    - id: S5
+      ref: FU-COSIM
+      kind: system_action
+      action: Advance all chips in quanta; exchange timestamped signals; stream audio and USB
+      interfaceRef: IF-SIGNALS
+      dataRefs:
+      - DO-SIGNAL
+      - DO-AUDIO-FRAME
+      next:
+      - S6
+    - id: S6
+      ref: FU-SIM-CORE
+      kind: notification
+      action: Emit traces; report every unmodelled access
+      interfaceRef: IF-TRACE
+      dataOut:
+      - DO-TRACE
+      - DO-UNIMPL-REPORT
+    entry:
+    - S1
+  - id: FLOW-BOARD-STEP
+    title: Build and step the board
+    kind: control
+    direction: internal
+    frequency: realtime
+    description: The CLI builds the board from the user's images and runs the co-simulation loop; each core executes
+      its instructions and every load or store reaches the peripheral or device model the board wires to it.
+    steps:
+    - id: B1
+      ref: FU-CLI
+      kind: integration_call
+      sourceRef: FU-CLI
+      destinationRef: FU-BOARD
+      interfaceRef: IF-BOARD
+      action: Build the board from the firmware images and options, with the wiring of the open-helixlt specifications
+      dataIn:
+      - DO-FIRMWARE
+      next:
+      - B2
+    - id: B2
+      ref: FU-BOARD
+      kind: system_action
+      interfaceRef: IF-HELIXLT-BOARD-FACTS
+      action: Connect the chips and devices net by net as the specifications describe, each net citing its section
+      dataRefs:
+      - DO-SIGNAL
+      next:
+      - B3
+    - id: B3
+      ref: FU-CLI
+      kind: integration_call
+      sourceRef: FU-CLI
+      destinationRef: FU-COSIM
+      interfaceRef: IF-COSIM-RUN
+      action: Run the board for a time or until a stop; at the end of the run read the report of the instructions,
+        modes and unmodelled behaviour the firmware used
+      dataOut:
+      - DO-UNIMPL-REPORT
+      next:
+      - B4
+    - id: B4
+      ref: FU-COSIM
+      kind: integration_call
+      sourceRef: FU-COSIM
+      destinationRef: FU-SIM-CORE
+      interfaceRef: IF-SIM-KERNEL
+      action: Advance picosecond time quantum by quantum through the scheduler; every chip reports unmodelled
+        behaviour to the policy, which stops or continues the run
+      dataRefs:
+      - DO-UNIMPL-REPORT
+      next:
+      - B5
+      - B7
+    - id: B5
+      ref: FU-ARMV7M
+      kind: system_action
+      interfaceRef: IF-ARMV7M-ARCH
+      action: Execute the next Cortex-M4 instruction of the host firmware as the Armv7-M ARM defines it
+      dataIn:
+      - DO-FIRMWARE
+      next:
+      - B6
+    - id: B6
+      ref: FU-ARMV7M
+      kind: system_action
+      interfaceRef: IF-ARMV6M-ARCH
+      action: Execute the next Cortex-M0 instruction as the Armv6-M ARM defines it
+      dataIn:
+      - DO-FIRMWARE
+      next:
+      - B9
+    - id: B7
+      ref: FU-SHARC
+      kind: system_action
+      interfaceRef: IF-SHARC-ARCH
+      action: Execute the next SHARC instruction of the DSP firmware as the Programming Reference defines it
+      dataIn:
+      - DO-FIRMWARE
+      next:
+      - B8
+    - id: B8
+      ref: FU-BOARD
+      kind: integration_call
+      sourceRef: FU-BOARD
+      destinationRef: FU-SHARC
+      interfaceRef: IF-SHARC-CORE
+      action: Step each SHARC core and serve its memory bus accesses
+      dataRefs:
+      - DO-BUS-ACCESS
+      next:
+      - B10
+    - id: B9
+      ref: FU-BOARD
+      kind: integration_call
+      sourceRef: FU-BOARD
+      destinationRef: FU-ARMV7M
+      interfaceRef: IF-ARMV7M-CORE
+      action: Step each Cortex-M core, charge its cycles and serve its bus accesses
+      dataRefs:
+      - DO-BUS-ACCESS
+      next:
+      - B11
+      - B13
+    - id: B10
+      ref: FU-BOARD
+      kind: integration_call
+      sourceRef: FU-BOARD
+      destinationRef: FU-ADSP2146X
+      interfaceRef: IF-ADSP2146X-PERIPH
+      action: Route a DSP access to an IOP register to the DSP's peripherals
+      dataRefs:
+      - DO-BUS-ACCESS
+      next:
+      - B15
+    - id: B11
+      ref: FU-BOARD
+      kind: integration_call
+      sourceRef: FU-BOARD
+      destinationRef: FU-LPC43XX
+      interfaceRef: IF-LPC43XX-PERIPH
+      action: Route a host access to a peripheral register to the LPC43xx model
+      dataRefs:
+      - DO-BUS-ACCESS
+      next:
+      - B12
+    - id: B12
+      ref: FU-LPC43XX
+      kind: system_action
+      interfaceRef: IF-LPC43XX-HW
+      action: Apply the register's reset value, read-only, reserved and write-one-to-clear fields as UM10503 defines them
+      dataRefs:
+      - DO-BUS-ACCESS
+      next:
+      - B16
+    - id: B13
+      ref: FU-BOARD
+      kind: integration_call
+      sourceRef: FU-BOARD
+      destinationRef: FU-LPC40XX
+      interfaceRef: IF-LPC40XX-PERIPH
+      action: Route a panel MCU access to a peripheral register to the LPC40xx model
+      dataRefs:
+      - DO-BUS-ACCESS
+      next:
+      - B14
+    - id: B14
+      ref: FU-LPC40XX
+      kind: system_action
+      interfaceRef: IF-LPC40XX-HW
+      action: Apply the register semantics and the IAP/ISP behaviour that UM10562 and UM10470 define
+      dataRefs:
+      - DO-BUS-ACCESS
+      next:
+      - B16
+    - id: B15
+      ref: FU-ADSP2146X
+      kind: system_action
+      interfaceRef: IF-ADSP2146X-HW
+      action: Apply the IOP register semantics, DMA and serial port timing that the hardware reference defines
+      dataRefs:
+      - DO-BUS-ACCESS
+      next:
+      - B16
+    - id: B16
+      ref: FU-ADSP2146X
+      kind: integration_call
+      sourceRef: FU-ADSP2146X
+      destinationRef: FU-BOARD
+      interfaceRef: IF-CPU-PORT
+      action: A peripheral's DMA reads or writes core memory and raises interrupt lines through the board's CPU port
+      dataRefs:
+      - DO-BUS-ACCESS
+      next:
+      - B17
+    - id: B17
+      ref: FU-BOARD
+      kind: integration_call
+      sourceRef: FU-BOARD
+      destinationRef: FU-DEVICES
+      interfaceRef: IF-DEVICE-MODELS
+      action: Deliver the chips' signals to the eMMC, memory arrays, LCD panel, converters and inputs
+      dataRefs:
+      - DO-SIGNAL
+      - DO-AUDIO-FRAME
+      next:
+      - B18
+    - id: B18
+      ref: FU-DEVICES
+      kind: system_action
+      interfaceRef: IF-EMMC-BUS
+      action: Answer eMMC commands and transfer blocks as JESD84 defines them
+      dataRefs:
+      - DO-SIGNAL
+    entry:
+    - B1
+  - id: FLOW-AUDIO-FILES
+    title: Audio in and out through files
+    kind: data
+    direction: bidirectional
+    frequency: realtime
+    description: The developer attaches WAV files to the inputs; the converters feed them to the DSPs as frames and
+      the outputs are written back to WAV files.
+    steps:
+    - id: A1
+      ref: ACT-FW-DEVELOPER
+      kind: user_action
+      sourceRef: ACT-FW-DEVELOPER
+      destinationRef: FU-CLI
+      interfaceRef: IF-AUDIO-IO
+      action: Attach a WAV file to an input and name an output file per output
+      dataIn:
+      - DO-AUDIO-FRAME
+      next:
+      - A2
+    - id: A2
+      ref: FU-DEVICES
+      kind: system_action
+      interfaceRef: IF-DEVICE-MODELS
+      action: The converters turn samples into timestamped audio frames at the rate the board's clocks produce, and
+        output frames back into samples
+      dataRefs:
+      - DO-AUDIO-FRAME
+    entry:
+    - A1
+  - id: FLOW-DEBUG-CORE
+    title: Debug a core with GDB
+    kind: control
+    direction: inbound
+    frequency: on-demand
+    description: A GDB client attaches to one core's stub, stops it (the whole board stops), reads and writes its
+      state and continues.
+    steps:
+    - id: G1
+      ref: ACT-GDB-CLIENT
+      kind: user_action
+      sourceRef: ACT-GDB-CLIENT
+      destinationRef: FU-GDB
+      interfaceRef: IF-GDB-RSP
+      action: Connect to the core's port, set breakpoints, read registers and memory, step and continue
+      dataRefs:
+      - DO-CORE-STATE
+      next:
+      - G2
+    - id: G2
+      ref: FU-GDB
+      kind: system_action
+      interfaceRef: IF-GDB-RSP-PACKETS
+      action: Decode the packets and encode the replies as the remote serial protocol defines them
+      dataRefs:
+      - DO-CORE-STATE
+      next:
+      - G3
+    - id: G3
+      ref: FU-GDB
+      kind: integration_call
+      sourceRef: FU-GDB
+      destinationRef: FU-BOARD
+      interfaceRef: IF-BOARD
+      action: Read and write the core's registers and memory, set breakpoints and watchpoints, and hold simulated
+        time while the core is stopped
+      dataRefs:
+      - DO-CORE-STATE
+    entry:
+    - G1
+  - id: FLOW-USB-ATTACH
+    title: Attach the simulated USB device to the PC
+    kind: data
+    direction: bidirectional
+    frequency: realtime
+    description: The PC's USB/IP client imports the simulated device; its requests become USB transactions in simulated
+      time on the host chip's device controller.
+    steps:
+    - id: U1
+      ref: ACT-PC-HOST
+      kind: user_action
+      sourceRef: ACT-PC-HOST
+      destinationRef: FU-USBIP
+      interfaceRef: IF-USBIP
+      action: Import the device and submit USB requests over USB/IP
+      dataRefs:
+      - DO-USB-TRANSFER
+      next:
+      - U2
+    - id: U2
+      ref: FU-USBIP
+      kind: system_action
+      interfaceRef: IF-USB-PROTOCOLS
+      action: Decode the USB/IP messages and schedule the transfers as USB 2.0 transactions
+      dataRefs:
+      - DO-USB-TRANSFER
+      next:
+      - U3
+    - id: U3
+      ref: FU-USBIP
+      kind: integration_call
+      sourceRef: FU-USBIP
+      destinationRef: FU-LPC43XX
+      interfaceRef: IF-LPC43XX-PERIPH
+      action: Drive the transactions into the LPC43xx USB device controller and return its answers
+      dataRefs:
+      - DO-USB-TRANSFER
+    entry:
+    - U1
+  - id: FLOW-SHARC-TOOLS
+    title: Assemble and disassemble SHARC code
+    kind: control
+    direction: internal
+    frequency: on-demand
+    description: A maintainer assembles own DSP test programs and disassembles images with the SHARC tools.
+    steps:
+    - id: T1
+      ref: ACT-MAINTAINER
+      kind: user_action
+      sourceRef: ACT-MAINTAINER
+      destinationRef: FU-TOOLS
+      interfaceRef: IF-TOOLS-CLI
+      action: Run sharc-as on own assembly or sharc-dis on an image
+      dataRefs:
+      - DO-FIRMWARE
+      next:
+      - T2
+    - id: T2
+      ref: FU-TOOLS
+      kind: integration_call
+      sourceRef: FU-TOOLS
+      destinationRef: FU-SHARC
+      interfaceRef: IF-SHARC-CORE
+      action: Decode each instruction word with the core's decoder and disassembler
+      dataRefs:
+      - DO-FIRMWARE
+    entry:
+    - T1
+  - id: FLOW-CORE-DIFFERENTIAL
+    title: Differential check of the Cortex-M cores
+    kind: control
+    direction: internal
+    frequency: on-demand
+    description: Dev-time only, outside the repository and the build; random instruction streams run on the
+      interpreter and on the oracle and their states are compared (CTRL-VER-DIFFERENTIAL).
+    steps:
+    - id: D1
+      ref: FU-ARMV7M
+      kind: system_action
+      interfaceRef: IF-CORTEX-M-IMPL
+      action: Run the instruction stream on the interpreter, charging the cycle counts of the technical reference
+        manuals
+      dataOut:
+      - DO-CORE-STATE
+      next:
+      - D2
+    - id: D2
+      ref: REF-UNICORN
+      kind: integration_call
+      sourceRef: FU-ARMV7M
+      destinationRef: REF-UNICORN
+      interfaceRef: IF-UNICORN-ORACLE
+      action: Run the same stream on the oracle and compare the resulting core states
+      dataRefs:
+      - DO-CORE-STATE
+    entry:
+    - D1
+  - id: FLOW-CHECKPOINT-RESUME
+    title: Checkpoint a long run and resume it
+    kind: control
+    direction: internal
+    frequency: on-demand
+    description: A long run writes crash-safe checkpoints at quiet USB points; a later run continues from one, and
+      a USB/IP session continues when its client imports again (SM-SIM-CHECKPOINT, SM-SIM-RUN, SM-SIM-USBIP).
+    steps:
+    - id: C1
+      ref: ACT-FW-DEVELOPER
+      kind: user_action
+      sourceRef: ACT-FW-DEVELOPER
+      destinationRef: FU-CLI
+      interfaceRef: IF-CLI
+      action: Start a run with --checkpoint FILE[,every=TIME]; ask for a checkpoint with FILE.request or SIGUSR1
+      next:
+      - C2
+    - id: C2
+      ref: FU-CLI
+      kind: integration_call
+      sourceRef: FU-CLI
+      destinationRef: FU-USBIP
+      interfaceRef: IF-USBIP
+      action: Take the USB/IP exporter's state, which exists only while no transfer is in flight; otherwise wait
+      dataOut:
+      - DO-USB-TRANSFER
+      next:
+      - C3
+    - id: C3
+      ref: FU-CLI
+      kind: system_action
+      interfaceRef: IF-SNAPSHOT-FILE
+      action: Write the board snapshot with the USB/IP section to FILE.tmp, keep FILE as FILE.prev and rename
+      dataOut:
+      - DO-SNAPSHOT
+      next:
+      - C4
+    - id: C4
+      ref: ACT-FW-DEVELOPER
+      kind: user_action
+      sourceRef: ACT-FW-DEVELOPER
+      destinationRef: FU-CLI
+      interfaceRef: IF-SNAPSHOT-FILE
+      action: Start a run with --load-snapshot FILE and the same firmware and options
+      dataIn:
+      - DO-SNAPSHOT
+      next:
+      - C5
+    - id: C5
+      ref: FU-CLI
+      kind: integration_call
+      sourceRef: FU-CLI
+      destinationRef: FU-BOARD
+      interfaceRef: IF-BOARD
+      action: Restore every chip state; restore the USB/IP exporter and hold simulated time until its client
+        imports again
+      dataIn:
+      - DO-SNAPSHOT
+    entry:
+    - C1
+  - id: FLOW-WEB-SESSION
+    title: Drive the board from a web page
+    kind: control
+    direction: bidirectional
+    frequency: realtime
+    description: A web page shows the LCD, LEDs and audio of the running board and sends control edges, MIDI and
+      instrument audio; it can pause the run and switch real-time throttling (SM-SIM-RUN).
+    steps:
+    - id: W1
+      ref: ACT-FW-DEVELOPER
+      kind: user_action
+      sourceRef: ACT-FW-DEVELOPER
+      destinationRef: FU-CLI
+      interfaceRef: IF-WEB-UI
+      action: Open the page; press controls, play the instrument, pause or continue the run
+      dataIn:
+      - DO-PAGE-INPUT
+      next:
+      - W2
+    - id: W2
+      ref: FU-CLI
+      kind: system_action
+      interfaceRef: IF-WEB-UI
+      action: Apply each input line as a script action at the current simulated time, spreading edges of one control
+        over its minimum hold and gap; hold simulated time while paused
+      dataIn:
+      - DO-PAGE-INPUT
+      next:
+      - W3
+    - id: W3
+      ref: FU-CLI
+      kind: notification
+      interfaceRef: IF-WEB-UI
+      action: Send changed LCD tiles, LED rings, output audio and the run status to the page
+      dataOut:
+      - DO-AUDIO-FRAME
+    entry:
+    - W1
+  relationships:
+  - type: contains
+    from: FG-SIM-FOUNDATION
+    to: FU-SIM-CORE
+  - type: contains
+    from: FG-SIM-CORES
+    to: FU-ARMV7M
+  - type: contains
+    from: FG-SIM-CORES
+    to: FU-SHARC
+  - type: contains
+    from: FG-SIM-CHIPS
+    to: FU-ADSP2146X
+  - type: contains
+    from: FG-SIM-CHIPS
+    to: FU-LPC43XX
+  - type: contains
+    from: FG-SIM-CHIPS
+    to: FU-LPC40XX
+  - type: contains
+    from: FG-SIM-CHIPS
+    to: FU-DEVICES
+  - type: contains
+    from: FG-SIM-INTEGRATION
+    to: FU-BOARD
+  - type: contains
+    from: FG-SIM-INTEGRATION
+    to: FU-COSIM
+  - type: contains
+    from: FG-SIM-INTEGRATION
+    to: FU-GDB
+  - type: contains
+    from: FG-SIM-FRONTEND
+    to: FU-USBIP
+  - type: contains
+    from: FG-SIM-FRONTEND
+    to: FU-CLI
+  - type: contains
+    from: FG-SIM-TOOLS
+    to: FU-TOOLS
+  - type: depends_on
+    from: FU-SHARC
+    to: IF-SIM-KERNEL
+  - type: depends_on
+    from: FU-ADSP2146X
+    to: IF-SIM-KERNEL
+  - type: depends_on
+    from: FU-LPC43XX
+    to: IF-SIM-KERNEL
+  - type: depends_on
+    from: FU-LPC40XX
+    to: IF-SIM-KERNEL
+  - type: depends_on
+    from: FU-DEVICES
+    to: IF-SIM-KERNEL
+  - type: depends_on
+    from: FU-BOARD
+    to: IF-ARMV7M-CORE
+  - type: depends_on
+    from: FU-BOARD
+    to: IF-SHARC-CORE
+  - type: depends_on
+    from: FU-BOARD
+    to: IF-ADSP2146X-PERIPH
+  - type: depends_on
+    from: FU-BOARD
+    to: IF-LPC43XX-PERIPH
+  - type: depends_on
+    from: FU-BOARD
+    to: IF-LPC40XX-PERIPH
+  - type: depends_on
+    from: FU-BOARD
+    to: IF-DEVICE-MODELS
+  - type: depends_on
+    from: FU-COSIM
+    to: IF-BOARD
+  - type: depends_on
+    from: FU-COSIM
+    to: IF-SIM-KERNEL
+  - type: depends_on
+    from: FU-GDB
+    to: IF-BOARD
+  - type: depends_on
+    from: FU-USBIP
+    to: IF-SIM-KERNEL
+  - type: depends_on
+    from: FU-CLI
+    to: IF-BOARD
+  - type: depends_on
+    from: FU-CLI
+    to: IF-COSIM-RUN
+  - type: depends_on
+    from: FU-TOOLS
+    to: IF-SHARC-CORE
+  - type: depends_on
+    from: FU-ARMV7M
+    to: IF-ARMV7M-ARCH
+  - type: depends_on
+    from: FU-ARMV7M
+    to: IF-ARMV6M-ARCH
+  - type: depends_on
+    from: FU-ARMV7M
+    to: IF-CORTEX-M-IMPL
+  - type: depends_on
+    from: FU-ARMV7M
+    to: IF-UNICORN-ORACLE
+    description: dev-time differential oracle only, outside the build
+  - type: depends_on
+    from: FU-SHARC
+    to: IF-SHARC-ARCH
+  - type: depends_on
+    from: FU-ADSP2146X
+    to: IF-ADSP2146X-HW
+  - type: depends_on
+    from: FU-LPC43XX
+    to: IF-LPC43XX-HW
+  - type: depends_on
+    from: FU-LPC40XX
+    to: IF-LPC40XX-HW
+  - type: depends_on
+    from: FU-DEVICES
+    to: IF-EMMC-BUS
+  - type: depends_on
+    from: FU-DEVICES
+    to: IF-HELIXLT-BOARD-FACTS
+  - type: depends_on
+    from: FU-BOARD
+    to: IF-HELIXLT-BOARD-FACTS
+  - type: depends_on
+    from: FU-USBIP
+    to: IF-USB-PROTOCOLS
+  - type: depends_on
+    from: FU-GDB
+    to: IF-GDB-RSP-PACKETS
+  - type: depends_on
+    from: FU-TOOLS
+    to: IF-SHARC-ARCH
+  - type: implements
+    from: FU-SIM-CORE
+    to: IF-SIGNALS
+  - type: implements
+    from: FU-SIM-CORE
+    to: IF-TRACE
+  - type: implements
+    from: FU-BOARD
+    to: IF-CPU-PORT
+  - type: implements
+    from: FU-GDB
+    to: IF-GDB-RSP
+  - type: implements
+    from: FU-USBIP
+    to: IF-USBIP
+  - type: implements
+    from: FU-CLI
+    to: IF-CLI
+  - type: implements
+    from: FU-CLI
+    to: IF-AUDIO-IO
+  - type: implements
+    from: FU-CLI
+    to: IF-FIRMWARE-LOAD
+  - type: depends_on
+    from: FU-ADSP2146X
+    to: IF-SIGNALS
+  - type: depends_on
+    from: FU-LPC43XX
+    to: IF-SIGNALS
+  - type: depends_on
+    from: FU-LPC40XX
+    to: IF-SIGNALS
+  - type: depends_on
+    from: FU-DEVICES
+    to: IF-SIGNALS
+  - type: depends_on
+    from: FU-USBIP
+    to: IF-SIGNALS
+  - type: depends_on
+    from: FU-USBIP
+    to: IF-LPC43XX-PERIPH
+  - type: depends_on
+    from: FU-ADSP2146X
+    to: IF-CPU-PORT
+  - type: depends_on
+    from: FU-LPC43XX
+    to: IF-CPU-PORT
+  - type: depends_on
+    from: FU-LPC40XX
+    to: IF-CPU-PORT
+  - type: calls
+    from: FU-CLI
+    to: IF-GDB-RSP
+  - type: calls
+    from: FU-CLI
+    to: IF-USBIP
+  - type: streams
+    from: FU-ADSP2146X
+    to: DO-AUDIO-FRAME
+  - type: streams
+    from: FU-LPC43XX
+    to: DO-AUDIO-FRAME
+  - type: streams
+    from: FU-DEVICES
+    to: DO-AUDIO-FRAME
+  - type: publishes
+    from: FU-SIM-CORE
+    to: DO-TRACE
+  - type: reads
+    from: FU-CLI
+    to: DO-FIRMWARE
+  - type: writes
+    from: FU-COSIM
+    to: DO-SIGNAL
+  - type: reads
+    from: FU-BOARD
+    to: DO-SIGNAL
+  - type: interacts_with
+    from: ACT-FW-DEVELOPER
+    to: IF-CLI
+  - type: interacts_with
+    from: ACT-GDB-CLIENT
+    to: IF-GDB-RSP
+  - type: interacts_with
+    from: ACT-PC-HOST
+    to: IF-USBIP
+  - type: interacts_with
+    from: ACT-MAINTAINER
+    to: IF-TOOLS-CLI
+  - type: deployed_to
+    from: FU-SIM-CORE
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-ARMV7M
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-SHARC
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-ADSP2146X
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-LPC43XX
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-LPC40XX
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-DEVICES
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-BOARD
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-COSIM
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-GDB
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-USBIP
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-CLI
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-TOOLS
+    to: DEP-DEV-PC
+  - type: contains
+    from: HW-BOARD
+    to: HW-HOST-MCU
+  - type: contains
+    from: HW-BOARD
+    to: HW-DSP1
+  - type: contains
+    from: HW-BOARD
+    to: HW-DSP2
+  - type: contains
+    from: HW-BOARD
+    to: HW-PANEL-MCU
+  - type: contains
+    from: HW-BOARD
+    to: HW-EMMC
+  - type: contains
+    from: HW-BOARD
+    to: HW-LCD
+  - type: contains
+    from: HW-BOARD
+    to: HW-CONVERTERS
+  - type: interacts_with
+    from: HW-HOST-MCU
+    to: HW-DSP1
+  - type: interacts_with
+    from: HW-HOST-MCU
+    to: HW-DSP2
+  - type: interacts_with
+    from: HW-DSP1
+    to: HW-DSP2
+  - type: interacts_with
+    from: HW-HOST-MCU
+    to: HW-PANEL-MCU
+  - type: interacts_with
+    from: HW-HOST-MCU
+    to: HW-EMMC
+  - type: interacts_with
+    from: HW-HOST-MCU
+    to: HW-LCD
+  - type: interacts_with
+    from: HW-CONVERTERS
+    to: HW-DSP1
+  - type: interacts_with
+    from: HW-DSP2
+    to: HW-CONVERTERS
+  - type: contains
+    from: HW-HOST-MCU
+    to: HWI-HOST-DSP-SPI
+  - type: contains
+    from: HW-HOST-MCU
+    to: HWI-HOST-DSP-I2S
+  - type: contains
+    from: HW-DSP1
+    to: HWI-DSP-LINK
+  - type: contains
+    from: HW-HOST-MCU
+    to: HWI-HOST-PANEL-UART
+  - type: contains
+    from: HW-HOST-MCU
+    to: HWI-HOST-EMMC
+  - type: contains
+    from: HW-HOST-MCU
+    to: HWI-HOST-LCD
+  - type: contains
+    from: HW-CONVERTERS
+    to: HWI-CONVERTERS-DSP
+  - type: satisfies
+    from: FU-ARMV7M
+    to: CTRL-VER-MANUAL-TESTS
+  - type: satisfies
+    from: FU-ARMV7M
+    to: CTRL-VER-DIFFERENTIAL
+  - type: satisfies
+    from: FU-ARMV7M
+    to: CTRL-VER-OWN-FIRMWARE
+  - type: satisfies
+    from: FU-SHARC
+    to: CTRL-VER-MANUAL-TESTS
+  - type: satisfies
+    from: FU-SHARC
+    to: CTRL-VER-DIFFERENTIAL
+  - type: satisfies
+    from: FU-SHARC
+    to: CTRL-VER-OWN-FIRMWARE
+  - type: satisfies
+    from: FU-ADSP2146X
+    to: CTRL-VER-MANUAL-TESTS
+  - type: satisfies
+    from: FU-ADSP2146X
+    to: CTRL-VER-OWN-FIRMWARE
+  - type: satisfies
+    from: FU-LPC43XX
+    to: CTRL-VER-MANUAL-TESTS
+  - type: satisfies
+    from: FU-LPC43XX
+    to: CTRL-VER-OWN-FIRMWARE
+  - type: satisfies
+    from: FU-LPC40XX
+    to: CTRL-VER-MANUAL-TESTS
+  - type: satisfies
+    from: FU-LPC40XX
+    to: CTRL-VER-OWN-FIRMWARE
+  - type: satisfies
+    from: FU-DEVICES
+    to: CTRL-VER-MANUAL-TESTS
+  - type: satisfies
+    from: FU-BOARD
+    to: CTRL-VER-UNIT-CAPTURES
+  - type: satisfies
+    from: FU-BOARD
+    to: CTRL-VER-PRIVATE-VENDOR-RUNS
+  - type: satisfies
+    from: FU-COSIM
+    to: CTRL-DETERMINISM-CHECK
+  - type: satisfies
+    from: FU-SIM-CORE
+    to: CTRL-VER-MANUAL-TESTS
+  - type: satisfies
+    from: FU-SIM-CORE
+    to: CTRL-PROVENANCE-SCAN
+  - type: satisfies
+    from: FU-USBIP
+    to: CTRL-VER-MANUAL-TESTS
+  - type: satisfies
+    from: FU-GDB
+    to: CTRL-VER-MANUAL-TESTS
+  - type: satisfies
+    from: FU-CLI
+    to: CTRL-DETERMINISM-CHECK
+  - type: satisfies
+    from: FU-TOOLS
+    to: CTRL-VER-MANUAL-TESTS
+  - type: depends_on
+    from: FU-SHARC
+    to: tc::IF-TC-ISA-API
+    description: decode tables and syntax shared with the toolchain (ADR-SIM-SHARED-SHARC-ISA)
+  - type: depends_on
+    from: FU-TOOLS
+    to: tc::IF-TC-ISA-API
+  - type: contains
+    from: FG-SIM-TOOLS
+    to: FU-SIM-POLICY
+  - type: deployed_to
+    from: FU-SIM-POLICY
+    to: DEP-DEV-PC
+  - type: implements
+    from: FU-CLI
+    to: IF-SNAPSHOT-FILE
+  - type: implements
+    from: FU-CLI
+    to: IF-WEB-UI
+  - type: writes
+    from: FU-CLI
+    to: DO-SNAPSHOT
+  - type: reads
+    from: FU-CLI
+    to: DO-PAGE-INPUT
+  - type: interacts_with
+    from: ACT-FW-DEVELOPER
+    to: IF-WEB-UI
+  machines:
+  - id: SM-SIM-RUN
+    name: Board run state
+    description: 'Whether simulated time advances for the whole board: the main loop of helixlt-sim run (main.rs
+      run, gdb_service, power_cut_now; web/mod.rs Web::pump). Each pass checks the stop request first, then a
+      USB/IP hold, a due checkpoint and a debugger hold, then runs the board one step and applies script steps,
+      the web page and the end conditions. Abstraction: dbg is "a GDB client is connected to the halted core",
+      halted is "a chip reports itself halted", unimpl is "that halt is a strict stop a debugger cannot clear",
+      stop_req is the SIGINT/SIGTERM flag (STOP), paused is the web page''s pause, outputs is "the outputs and the
+      run report were written". Attaching to a second core while one is held is not modelled. Unmodelled Cortex-M
+      behaviour never stops the CLI (UnimplPolicy::Continue); the strict stop is the SHARC one of --exact.'
+    owner: FU-CLI
+    initial: STATE-RESET
+    variables:
+    - {name: dbg, type: Boolean, initial: false}
+    - {name: halted, type: Boolean, initial: false}
+    - {name: unimpl, type: Boolean, initial: false}
+    - {name: stop_req, type: Boolean, initial: false}
+    - {name: paused, type: Boolean, initial: false}
+    - {name: outputs, type: Boolean, initial: false}
+    states:
+    - id: STATE-RESET
+      name: Board in reset
+      description: Every chip at its documented reset state with the user's firmware on its boot media, or the
+        chip states of a loaded snapshot.
+      requirements: [REQ-SIM-030, REQ-SIM-031]
+    - id: STATE-RUNNING
+      name: Running
+      description: The co-simulation loop advances all chips quantum by quantum.
+      requirements: [REQ-SIM-021, REQ-SIM-013]
+    - id: STATE-HALTED
+      name: Halted by debugger
+      description: A GDB client holds a stopped core; simulated time stops for the whole board.
+      requirements: [REQ-SIM-044]
+    - id: STATE-RUN-USB-HOLD
+      name: Waiting for the USB/IP client
+      description: Resumed from a checkpoint taken during a USB/IP session; simulated time stands until the client
+        imports again.
+      requirements: [REQ-SIM-027]
+    - id: STATE-RUN-WEB-PAUSED
+      name: Paused by the web page
+      description: Each pass of the main loop checks the stop request, a due checkpoint and the debuggers, then
+        Web::pump applies the page's inputs at the current simulated time; the board does not step.
+      requirements: [REQ-SIM-046]
+    - id: STATE-STOPPED-UNIMPL
+      name: Stopped on unmodelled behaviour
+      description: A strict stop with no debugger connected ended the run (exit code 3); the report names the chip
+        and the reason.
+      final: true
+      requirements: [REQ-SIM-009, REQ-SIM-080]
+    - id: STATE-RUN-ENDED-HALTED
+      name: Ended with a core stopped
+      description: A core stopped on its own (a breakpoint, lockup or reset request) with no debugger connected;
+        the run ends with exit code 3.
+      final: true
+      requirements: [REQ-SIM-044, REQ-SIM-080]
+    - id: STATE-RUN-ENDED
+      name: Run ended
+      description: Time limit, stop request, scripted stop or host exit; outputs and the run report are written.
+      final: true
+      requirements: [REQ-SIM-034, REQ-SIM-080]
+    - id: STATE-RUN-POWER-CUT
+      name: Ended by a power cut
+      description: The eMMC keeps the completed block writes and forgets its state; outputs are written.
+      final: true
+      requirements: [REQ-SIM-033]
+    transitions:
+    - id: TR-SIM-RUN-START
+      from: STATE-RESET
+      to: STATE-RUNNING
+      on: EVT-RUN
+      description: The CLI starts the board from reset with the user's firmware on its boot media.
+      requirements: [REQ-SIM-030]
+    - id: TR-SIM-RUN-RESUME
+      from: STATE-RESET
+      to: STATE-RUNNING
+      on: EVT-RUN-RESUMED
+      description: The run continues from a loaded snapshot at its simulated time.
+      requirements: [REQ-SIM-026]
+    - id: TR-SIM-RUN-RESUME-SESSION
+      from: STATE-RESET
+      to: STATE-RUN-USB-HOLD
+      on: EVT-RUN-RESUMED-SESSION
+      description: The checkpoint recorded an attached USB/IP client; time waits for it.
+      requirements: [REQ-SIM-026, REQ-SIM-027]
+    - id: TR-SIM-RUN-CLIENT-BACK
+      from: STATE-RUN-USB-HOLD
+      to: STATE-RUNNING
+      on: EVT-USBIP-IMPORT
+      requirements: [REQ-SIM-027]
+    - id: TR-SIM-RUN-HOLD-STOP
+      from: STATE-RUN-USB-HOLD
+      to: STATE-RUN-ENDED
+      on: EVT-STOP-REQUEST
+      effect: stop_req := true; outputs := true
+      requirements: [REQ-SIM-034]
+    - id: TR-SIM-RUN-GDB-ATTACH
+      from: STATE-RUNNING
+      to: STATE-HALTED
+      on: EVT-GDB-ATTACH
+      guard: not dbg
+      description: Attaching stops the core (gdb_service halt), so the board waits.
+      effect: dbg := true; halted := true
+      requirements: [REQ-SIM-043, REQ-SIM-044]
+    - id: TR-SIM-RUN-DEBUG-STOP
+      from: STATE-RUNNING
+      to: STATE-HALTED
+      on: EVT-DEBUG-STOP
+      guard: dbg
+      description: A breakpoint, watchpoint, step or GDB interrupt on the debugged core stops simulated time for
+        the whole board.
+      effect: halted := true
+      requirements: [REQ-SIM-043, REQ-SIM-044]
+    - id: TR-SIM-RUN-CONTINUE
+      from: STATE-HALTED
+      to: STATE-RUNNING
+      on: EVT-RUN
+      guard: not unimpl
+      description: The GDB client continues; simulated time advances again.
+      effect: halted := false
+      requirements: [REQ-SIM-043, REQ-SIM-044]
+    - id: TR-SIM-RUN-DETACH-HALTED
+      from: STATE-HALTED
+      to: STATE-RUNNING
+      on: EVT-GDB-DETACH
+      guard: not unimpl
+      description: Detach or kill lets the core run again.
+      effect: dbg := false; halted := false
+      requirements: [REQ-SIM-043]
+    - id: TR-SIM-RUN-DETACH
+      from: STATE-RUNNING
+      to: STATE-RUNNING
+      on: EVT-GDB-DETACH
+      guard: dbg
+      effect: dbg := false
+      requirements: [REQ-SIM-043]
+    - id: TR-SIM-RUN-GDB-DROP
+      from: STATE-HALTED
+      to: STATE-RUNNING
+      on: EVT-GDB-DROP
+      guard: not unimpl
+      description: The connection closed or broke without detach; the stub reports it as a detach and
+        gdb_service lets the core run (finding F2 was a model error, the stub already did so on end of file;
+        a read error now does so at once).
+      effect: dbg := false; halted := false
+      requirements: [REQ-SIM-047]
+    - id: TR-SIM-RUN-CORE-STOP
+      from: STATE-RUNNING
+      to: STATE-RUN-ENDED-HALTED
+      on: EVT-DEBUG-STOP
+      guard: not dbg
+      description: A core stops on its own (breakpoint, lockup, reset request) with no debugger connected; the
+        main loop ends the run.
+      effect: halted := true; outputs := true
+      requirements: [REQ-SIM-038, REQ-SIM-080]
+    - id: TR-SIM-RUN-UNIMPL-HOLD
+      from: STATE-RUNNING
+      to: STATE-HALTED
+      on: EVT-UNIMPL-ACCESS
+      guard: dbg
+      description: A strict stop while a debugger is connected holds the board for inspection; continue does not
+        clear it.
+      effect: halted := true; unimpl := true
+      requirements: [REQ-SIM-009, REQ-SIM-044]
+    - id: TR-SIM-RUN-UNIMPL-STOP
+      from: STATE-RUNNING
+      to: STATE-STOPPED-UNIMPL
+      on: EVT-UNIMPL-ACCESS
+      guard: not dbg
+      description: Under the strict policy an access to unmodelled behaviour stops the run and reports chip and
+        reason.
+      effect: halted := true; unimpl := true; outputs := true
+      requirements: [REQ-SIM-009, REQ-SIM-080]
+    - id: TR-SIM-RUN-UNIMPL-DETACH
+      from: STATE-HALTED
+      to: STATE-STOPPED-UNIMPL
+      on: EVT-GDB-DETACH
+      guard: unimpl
+      description: Detaching from a strict stop leaves the chip halted with no debugger; the run ends.
+      effect: dbg := false; outputs := true
+      requirements: [REQ-SIM-009, REQ-SIM-080]
+    - id: TR-SIM-RUN-HALTED-STOP
+      from: STATE-HALTED
+      to: STATE-RUN-ENDED
+      on: EVT-STOP-REQUEST
+      effect: stop_req := true; outputs := true
+      requirements: [REQ-SIM-034]
+    - id: TR-SIM-RUN-STOP
+      from: STATE-RUNNING
+      to: STATE-RUN-ENDED
+      on: EVT-STOP-REQUEST
+      effect: stop_req := true; outputs := true
+      requirements: [REQ-SIM-034]
+    - id: TR-SIM-RUN-END
+      from: STATE-RUNNING
+      to: STATE-RUN-ENDED
+      on: EVT-RUN-ENDS
+      effect: outputs := true
+      requirements: [REQ-SIM-080]
+    - id: TR-SIM-RUN-POWER-CUT
+      from: STATE-RUNNING
+      to: STATE-RUN-POWER-CUT
+      on: EVT-POWER-CUT
+      effect: outputs := true
+      requirements: [REQ-SIM-033]
+    - id: TR-SIM-RUN-WEB-PAUSE
+      from: STATE-RUNNING
+      to: STATE-RUN-WEB-PAUSED
+      on: EVT-WEB-PAUSE
+      effect: paused := true
+      requirements: [REQ-SIM-046]
+    - id: TR-SIM-RUN-WEB-CONTINUE
+      from: STATE-RUN-WEB-PAUSED
+      to: STATE-RUNNING
+      on: EVT-WEB-CONTINUE
+      guard: not stop_req
+      effect: paused := false
+      requirements: [REQ-SIM-046]
+    - id: TR-SIM-RUN-PAUSED-STOP
+      from: STATE-RUN-WEB-PAUSED
+      to: STATE-RUN-ENDED
+      on: EVT-STOP-REQUEST
+      description: The main loop checks the stop request on every pass, also while the page holds the run paused
+        (finding F1, fixed).
+      effect: stop_req := true; paused := false; outputs := true
+      requirements: [REQ-SIM-034, REQ-SIM-046]
+    invariants:
+    - id: INV-RUN-HALT-HOLDS-BOARD
+      requirements: [REQ-SIM-044]
+      expr: (halted and dbg) implies (in_state(STATE-HALTED) or in_state(STATE-RUN-ENDED))
+      description: Simulated time never advances while a debugger holds a stopped core.
+    - id: INV-RUN-HALT-ENDS
+      requirements: [REQ-SIM-009, REQ-SIM-044]
+      expr: (halted and not dbg) implies (in_state(STATE-STOPPED-UNIMPL) or in_state(STATE-RUN-ENDED-HALTED))
+      description: A chip halted with no debugger ends the run; the board never runs on around it.
+    - id: INV-RUN-UNIMPL-REPORTED
+      requirements: [REQ-SIM-009, REQ-SIM-080]
+      expr: in_state(STATE-STOPPED-UNIMPL) implies (unimpl and outputs)
+    - id: INV-RUN-ENDS-WITH-OUTPUTS
+      requirements: [REQ-SIM-033, REQ-SIM-034, REQ-SIM-080]
+      expr: (in_state(STATE-RUN-ENDED) or in_state(STATE-RUN-POWER-CUT) or in_state(STATE-STOPPED-UNIMPL) or
+        in_state(STATE-RUN-ENDED-HALTED)) implies outputs
+      description: Every end of a run writes the outputs and the run report.
+    - id: INV-RUN-STOP-HONOURED
+      requirements: [REQ-SIM-034]
+      expr: stop_req implies in_state(STATE-RUN-ENDED)
+      description: A stop request ends the run before time advances, also while the web page pauses it.
+    - id: INV-RUN-PAUSE-HOLDS-TIME
+      requirements: [REQ-SIM-046]
+      expr: paused == in_state(STATE-RUN-WEB-PAUSED)
+      description: Time stands exactly while the page holds the run paused.
+  - id: SM-SIM-CHECKPOINT
+    name: Checkpoint writer
+    description: 'When the run writes a checkpoint (checkpoint.rs Checkpointer, main.rs save_checkpoint_file and the
+      checkpoint block of the main loop). busy is "the USB/IP exporter is not quiescent" (a client URB, an
+      enumeration request or a client port reset in flight; Exporter::quiescent); written is "a checkpoint was
+      written"; torn is "a checkpoint was written while busy". The atomic file write (FILE.tmp, FILE.prev, rename)
+      is one step. --save-snapshot at a fixed time carries no USB/IP section and is not this machine.'
+    owner: FU-CLI
+    initial: STATE-CKPT-IDLE
+    variables:
+    - {name: busy, type: Boolean, initial: false}
+    - {name: written, type: Boolean, initial: false}
+    - {name: torn, type: Boolean, initial: false}
+    states:
+    - id: STATE-CKPT-IDLE
+      name: No checkpoint waiting
+      requirements: [REQ-SIM-024]
+    - id: STATE-CKPT-DEFERRED
+      name: Checkpoint waiting for a quiet USB point
+      description: Due but deferred; a note is printed when the wait passes 10 s of simulated time.
+      requirements: [REQ-SIM-025]
+    transitions:
+    - id: TR-CKPT-USB-BUSY
+      from: STATE-CKPT-IDLE
+      to: STATE-CKPT-IDLE
+      on: EVT-USB-TRANSFER-START
+      effect: busy := true
+      requirements: [REQ-SIM-025]
+    - id: TR-CKPT-USB-QUIET
+      from: STATE-CKPT-IDLE
+      to: STATE-CKPT-IDLE
+      on: EVT-USB-TRANSFER-END
+      effect: busy := false
+      requirements: [REQ-SIM-025]
+    - id: TR-CKPT-SAVE
+      from: STATE-CKPT-IDLE
+      to: STATE-CKPT-IDLE
+      on: EVT-CHECKPOINT-DUE
+      guard: not busy
+      effect: written := true; torn := busy
+      requirements: [REQ-SIM-024]
+    - id: TR-CKPT-DEFER
+      from: STATE-CKPT-IDLE
+      to: STATE-CKPT-DEFERRED
+      on: EVT-CHECKPOINT-DUE
+      guard: busy
+      requirements: [REQ-SIM-025]
+    - id: TR-CKPT-DEFER-BUSY
+      from: STATE-CKPT-DEFERRED
+      to: STATE-CKPT-DEFERRED
+      on: EVT-USB-TRANSFER-START
+      requirements: [REQ-SIM-025]
+    - id: TR-CKPT-SAVE-DEFERRED
+      from: STATE-CKPT-DEFERRED
+      to: STATE-CKPT-IDLE
+      on: EVT-USB-TRANSFER-END
+      description: The first pass of the main loop at a quiet point writes the waiting checkpoint.
+      effect: busy := false; written := true; torn := false
+      requirements: [REQ-SIM-024, REQ-SIM-025]
+    invariants:
+    - id: INV-CKPT-QUIET-POINT
+      requirements: [REQ-SIM-024, REQ-SIM-025]
+      expr: not torn
+      description: No checkpoint is written while a USB transfer is in flight.
+    - id: INV-CKPT-DEFERRED-ONLY-BUSY
+      requirements: [REQ-SIM-025]
+      expr: in_state(STATE-CKPT-DEFERRED) implies busy
+      description: A due checkpoint waits only while a transfer is in flight.
+  - id: SM-SIM-USBIP
+    name: USB/IP exporter session
+    description: 'The USB/IP server''s exporter (usbip server.rs Exporter: Phase, Shared.record and attached, hold,
+      reset_reply, pending). exported is "the device record is offered" (OP_REQ_DEVLIST lists it), attached "a
+      client imported it", hold "restored from a session, waiting for the client", client_reset "a client''s port
+      reset waits for its reply", inflight "a client URB is in flight". Enumeration steps are one state. A restore
+      is modelled for a state taken in Ready, the only phase a checkpoint is normally taken in.'
+    owner: FU-USBIP
+    initial: STATE-USBIP-WAIT-PORT
+    variables:
+    - {name: exported, type: Boolean, initial: false}
+    - {name: attached, type: Boolean, initial: false}
+    - {name: hold, type: Boolean, initial: false}
+    - {name: client_reset, type: Boolean, initial: false}
+    - {name: inflight, type: Boolean, initial: false}
+    states:
+    - id: STATE-USBIP-WAIT-PORT
+      name: Waiting for the port
+      description: Phase::WaitPort, after plug-in, a lost device, a failed enumeration step or a client port reset.
+      requirements: [REQ-SIM-063]
+    - id: STATE-USBIP-ENUM
+      name: Enumerating
+      description: Phase::Step; the server addresses the device and reads its descriptors.
+      requirements: [REQ-SIM-060, REQ-SIM-063]
+    - id: STATE-USBIP-READY
+      name: Exported
+      description: Phase::Ready; client transfers go to the device.
+      requirements: [REQ-SIM-060]
+    transitions:
+    - id: TR-USBIP-PORT-UP
+      from: STATE-USBIP-WAIT-PORT
+      to: STATE-USBIP-ENUM
+      on: EVT-USB-PORT-ENABLED
+      requirements: [REQ-SIM-060]
+    - id: TR-USBIP-ENUM-DONE
+      from: STATE-USBIP-ENUM
+      to: STATE-USBIP-READY
+      on: EVT-USB-ENUM-DONE
+      description: became_ready offers the record and answers a client's port reset.
+      effect: exported := true; client_reset := false
+      requirements: [REQ-SIM-060, REQ-SIM-063]
+    - id: TR-USBIP-ENUM-FAILED
+      from: STATE-USBIP-ENUM
+      to: STATE-USBIP-WAIT-PORT
+      on: EVT-USB-ENUM-FAILED
+      description: The server resets the port and starts again; an offered record stays offered.
+      requirements: [REQ-SIM-060]
+    - id: TR-USBIP-ENUM-LOST
+      from: STATE-USBIP-ENUM
+      to: STATE-USBIP-WAIT-PORT
+      on: EVT-USB-DEVICE-LOST
+      effect: exported := false; attached := false; inflight := false; client_reset := false
+      requirements: [REQ-SIM-065]
+    - id: TR-USBIP-LOST
+      from: STATE-USBIP-READY
+      to: STATE-USBIP-WAIT-PORT
+      on: EVT-USB-DEVICE-LOST
+      guard: not hold
+      description: lost() closes the client (its URBs are cancelled) and withdraws the record. While the run holds
+        time for the client (hold) the host model does not advance, so the device cannot be lost.
+      effect: exported := false; attached := false; inflight := false; client_reset := false
+      requirements: [REQ-SIM-065]
+    - id: TR-USBIP-RESTORE
+      from: STATE-USBIP-WAIT-PORT
+      to: STATE-USBIP-READY
+      on: EVT-RUN-RESUMED
+      guard: not exported and not attached and not inflight
+      description: Exporter::restore on a fresh exporter of a state taken with no client.
+      effect: exported := true
+      requirements: [REQ-SIM-026]
+    - id: TR-USBIP-RESTORE-SESSION
+      from: STATE-USBIP-WAIT-PORT
+      to: STATE-USBIP-READY
+      on: EVT-RUN-RESUMED-SESSION
+      guard: not exported and not attached and not inflight
+      description: Restored from a state taken with a client attached; the caller holds time until it imports.
+      effect: exported := true; hold := true
+      requirements: [REQ-SIM-026, REQ-SIM-027]
+    - id: TR-USBIP-IMPORT
+      from: STATE-USBIP-READY
+      to: STATE-USBIP-READY
+      on: EVT-USBIP-IMPORT
+      guard: exported and not attached
+      effect: attached := true; hold := false
+      requirements: [REQ-SIM-060, REQ-SIM-064]
+    - id: TR-USBIP-IMPORT-WAIT
+      from: STATE-USBIP-WAIT-PORT
+      to: STATE-USBIP-WAIT-PORT
+      on: EVT-USBIP-IMPORT
+      guard: exported and not attached
+      description: serve_conn checks only the record, so a record kept over a port reset can be imported.
+      effect: attached := true; hold := false
+      requirements: [REQ-SIM-064]
+    - id: TR-USBIP-IMPORT-ENUM
+      from: STATE-USBIP-ENUM
+      to: STATE-USBIP-ENUM
+      on: EVT-USBIP-IMPORT
+      guard: exported and not attached
+      effect: attached := true; hold := false
+      requirements: [REQ-SIM-064]
+    - id: TR-USBIP-CLOSE
+      from: STATE-USBIP-READY
+      to: STATE-USBIP-READY
+      on: EVT-USBIP-CLOSE
+      guard: attached
+      description: drop_conn cancels the client's URBs.
+      effect: attached := false; inflight := false
+      requirements: [REQ-SIM-060]
+    - id: TR-USBIP-CLOSE-WAIT
+      from: STATE-USBIP-WAIT-PORT
+      to: STATE-USBIP-WAIT-PORT
+      on: EVT-USBIP-CLOSE
+      guard: attached
+      effect: attached := false; inflight := false
+      requirements: [REQ-SIM-060]
+    - id: TR-USBIP-CLOSE-ENUM
+      from: STATE-USBIP-ENUM
+      to: STATE-USBIP-ENUM
+      on: EVT-USBIP-CLOSE
+      guard: attached
+      effect: attached := false; inflight := false
+      requirements: [REQ-SIM-060]
+    - id: TR-USBIP-SUBMIT
+      from: STATE-USBIP-READY
+      to: STATE-USBIP-READY
+      on: EVT-USBIP-SUBMIT
+      guard: attached
+      effect: inflight := true
+      requirements: [REQ-SIM-060]
+    - id: TR-USBIP-SUBMIT-REFUSED
+      from: STATE-USBIP-WAIT-PORT
+      to: STATE-USBIP-WAIT-PORT
+      on: EVT-USBIP-SUBMIT
+      guard: attached
+      description: Answered with ESHUTDOWN at once; nothing reaches the device.
+      requirements: [REQ-SIM-063]
+    - id: TR-USBIP-SUBMIT-REFUSED-ENUM
+      from: STATE-USBIP-ENUM
+      to: STATE-USBIP-ENUM
+      on: EVT-USBIP-SUBMIT
+      guard: attached
+      requirements: [REQ-SIM-063]
+    - id: TR-USBIP-COMPLETE
+      from: STATE-USBIP-READY
+      to: STATE-USBIP-READY
+      on: EVT-USB-URB-COMPLETE
+      guard: inflight
+      effect: inflight := false
+      requirements: [REQ-SIM-060]
+    - id: TR-USBIP-CLIENT-RESET
+      from: STATE-USBIP-READY
+      to: STATE-USBIP-WAIT-PORT
+      on: EVT-USBIP-PORT-RESET
+      guard: attached
+      description: The client keeps its connection and its record; the reply waits for re-enumeration. The
+        port reset ends the client's URBs in flight with -ESHUTDOWN, as a host controller's port reset does
+        (finding F3, fixed).
+      effect: client_reset := true; inflight := false
+      requirements: [REQ-SIM-060, REQ-SIM-066]
+    invariants:
+    - id: INV-USBIP-ATTACH-EXPORTED
+      requirements: [REQ-SIM-064, REQ-SIM-065]
+      expr: attached implies exported
+      description: A client is attached only to an offered device; losing the device closes it.
+    - id: INV-USBIP-READY-EXPORTED
+      requirements: [REQ-SIM-060, REQ-SIM-063]
+      expr: in_state(STATE-USBIP-READY) implies exported
+      description: Transfers reach the device only after enumeration offered it.
+    - id: INV-USBIP-HOLD-UNTIL-IMPORT
+      requirements: [REQ-SIM-027]
+      expr: hold implies (not attached and in_state(STATE-USBIP-READY))
+    - id: INV-USBIP-INFLIGHT-ATTACHED
+      requirements: [REQ-SIM-065]
+      expr: inflight implies attached
+      description: Closing or losing the client cancels its URBs.
+    - id: INV-USBIP-INFLIGHT-READY
+      requirements: [REQ-SIM-063, REQ-SIM-066]
+      expr: inflight implies in_state(STATE-USBIP-READY)
+      description: A client URB is in flight only while the device is exported; a port reset or a lost device ends
+        it.
+    - id: INV-USBIP-RESET-REPLY
+      requirements: [REQ-SIM-060]
+      expr: client_reset implies not in_state(STATE-USBIP-READY)
+      description: A client's port reset is answered when the device is offered again (a closed client's reply is
+        dropped).
+  - id: SM-SIM-DSP
+    name: DSP reset and boot (one per DSP)
+    description: 'One DSP as a board chip (board dsp.rs DspChip: in_reset, stop, debug_hold, ready_level, boot_rx;
+      adsp2146x spi.rs boot_setup; sharc exec.rs enter_boot_idle). ready is "the DSP drives its ready pin",
+      boot_armed "the boot DMA is armed and the boot capture runs", holds_board "the chip reports itself halted".
+      Booting is the strapped SPI slave boot of the Helix LT (BOOT_CFG 000): the core idles until the DMA of the
+      0x180-word kernel completes. A debugger hold is modelled from the running state only.'
+    owner: FU-BOARD
+    initial: STATE-DSP-RESET
+    variables:
+    - {name: ready, type: Boolean, initial: false}
+    - {name: boot_armed, type: Boolean, initial: false}
+    - {name: holds_board, type: Boolean, initial: false}
+    states:
+    - id: STATE-DSP-RESET
+      name: Held in reset
+      description: RESET low; the core does not run, MISO reads all ones, link words read 0.
+      requirements: [REQ-SIM-035]
+    - id: STATE-DSP-BOOTING
+      name: Booting
+      description: Reset released; the core waits in boot idle for the kernel DMA.
+      requirements: [REQ-SIM-036, REQ-SIM-015]
+    - id: STATE-DSP-RUNNING
+      name: Running
+      requirements: [REQ-SIM-002, REQ-SIM-015]
+    - id: STATE-DSP-DEBUG-HELD
+      name: Held by the debugger
+      requirements: [REQ-SIM-043, REQ-SIM-044]
+    - id: STATE-DSP-PARKED
+      name: Halted outside strict mode
+      description: The core stays stopped and its time follows the board; the run report names the stop.
+      requirements: [REQ-SIM-037]
+    - id: STATE-DSP-STRICT-STOP
+      name: Stopped in strict mode
+      description: The chip reports itself halted and the board stops (SM-SIM-RUN).
+      final: true
+      requirements: [REQ-SIM-009]
+    transitions:
+    - id: TR-DSP-RELEASE
+      from: STATE-DSP-RESET
+      to: STATE-DSP-BOOTING
+      on: EVT-DSP-RESET-RELEASE
+      description: Hard reset of the core, power-on reset of the peripherals, clocks and straps applied, boot
+        capture cleared, boot presets of the strapped mode.
+      effect: boot_armed := true; holds_board := false
+      requirements: [REQ-SIM-036]
+    - id: TR-DSP-KERNEL-LOADED
+      from: STATE-DSP-BOOTING
+      to: STATE-DSP-RUNNING
+      on: EVT-DSP-SPI-BOOT
+      effect: boot_armed := false
+      requirements: [REQ-SIM-015]
+    - id: TR-DSP-READY-BOOTING
+      from: STATE-DSP-BOOTING
+      to: STATE-DSP-BOOTING
+      on: EVT-DSP-READY-DRIVE
+      description: The boot kernel may already drive the ready pin.
+      effect: ready := true
+      requirements: [REQ-SIM-017]
+    - id: TR-DSP-READY
+      from: STATE-DSP-RUNNING
+      to: STATE-DSP-RUNNING
+      on: EVT-DSP-READY-DRIVE
+      effect: ready := true
+      requirements: [REQ-SIM-017]
+    - id: TR-DSP-RESET-BOOTING
+      from: STATE-DSP-BOOTING
+      to: STATE-DSP-RESET
+      on: EVT-DSP-RESET-ASSERT
+      effect: ready := false; boot_armed := false
+      requirements: [REQ-SIM-035]
+    - id: TR-DSP-RESET-RUNNING
+      from: STATE-DSP-RUNNING
+      to: STATE-DSP-RESET
+      on: EVT-DSP-RESET-ASSERT
+      description: The host's reboot of a DSP (watchdog) goes through reset.
+      effect: ready := false
+      requirements: [REQ-SIM-035]
+    - id: TR-DSP-RESET-PARKED
+      from: STATE-DSP-PARKED
+      to: STATE-DSP-RESET
+      on: EVT-DSP-RESET-ASSERT
+      description: A reset is the way out of a halt outside strict mode.
+      effect: ready := false
+      requirements: [REQ-SIM-035, REQ-SIM-037]
+    - id: TR-DSP-DEBUG-HALT
+      from: STATE-DSP-RUNNING
+      to: STATE-DSP-DEBUG-HELD
+      on: EVT-DEBUG-STOP
+      effect: holds_board := true
+      requirements: [REQ-SIM-043, REQ-SIM-044]
+    - id: TR-DSP-DEBUG-RESUME
+      from: STATE-DSP-DEBUG-HELD
+      to: STATE-DSP-RUNNING
+      on: EVT-RUN
+      description: debug_resume clears the hold and a breakpoint stop.
+      effect: holds_board := false
+      requirements: [REQ-SIM-043]
+    - id: TR-DSP-PARK
+      from: STATE-DSP-RUNNING
+      to: STATE-DSP-PARKED
+      on: EVT-DSP-HALT
+      requirements: [REQ-SIM-037]
+    - id: TR-DSP-STRICT-STOP
+      from: STATE-DSP-RUNNING
+      to: STATE-DSP-STRICT-STOP
+      on: EVT-UNIMPL-ACCESS
+      effect: holds_board := true
+      requirements: [REQ-SIM-009]
+    invariants:
+    - id: INV-DSP-RESET-QUIET
+      requirements: [REQ-SIM-035]
+      expr: in_state(STATE-DSP-RESET) implies (not ready and not boot_armed)
+      description: A DSP in reset drives nothing and boots nothing.
+    - id: INV-DSP-BOOT-AFTER-RELEASE
+      requirements: [REQ-SIM-036, REQ-SIM-015]
+      expr: boot_armed == in_state(STATE-DSP-BOOTING)
+      description: The boot load runs only between a reset release and the loaded kernel.
+    - id: INV-DSP-PARKED-BOARD-RUNS
+      requirements: [REQ-SIM-037]
+      expr: in_state(STATE-DSP-PARKED) implies not holds_board
+      description: A halt outside strict mode does not stop the board.
+    - id: INV-DSP-STOPS-HOLD-BOARD
+      requirements: [REQ-SIM-009, REQ-SIM-044]
+      expr: (in_state(STATE-DSP-DEBUG-HELD) or in_state(STATE-DSP-STRICT-STOP)) == holds_board
+      description: The chip halts the board exactly while a debugger holds it or a strict stop ended it.
+  - id: SM-SIM-HOST-CORE
+    name: Host core run state (M4 or M0)
+    description: 'One Cortex-M core of the host chip (board host.rs HostChip s4/s0: CoreState Held, Running,
+      Stopped; apply_resets, the core-stop handling, debug_halt, debug_resume). reset_req is "stopped by a reset
+      request". The M4 starts held until the boot ROM HLE (or a direct image load) starts it; the M0 is held until
+      the M4 releases M0APP.'
+    owner: FU-BOARD
+    initial: STATE-CORE-HELD
+    variables:
+    - {name: reset_req, type: Boolean, initial: false}
+    - {name: started, type: Boolean, initial: false}
+    states:
+    - id: STATE-CORE-HELD
+      name: Held in reset
+      requirements: [REQ-SIM-016]
+    - id: STATE-CORE-RUNNING
+      name: Running
+      requirements: [REQ-SIM-001, REQ-SIM-016]
+    - id: STATE-CORE-STOPPED
+      name: Stopped
+      description: Breakpoint, watchpoint, lockup, debugger halt or a reset request; the chip reports itself halted.
+      requirements: [REQ-SIM-038, REQ-SIM-043]
+    transitions:
+    - id: TR-CORE-START
+      from: STATE-CORE-HELD
+      to: STATE-CORE-RUNNING
+      on: EVT-CORE-RELEASE
+      description: The core takes its reset vector (M0 from M0APPMEMMAP).
+      effect: started := true
+      requirements: [REQ-SIM-016, REQ-SIM-014]
+    - id: TR-CORE-HOLD
+      from: STATE-CORE-RUNNING
+      to: STATE-CORE-HELD
+      on: EVT-CORE-RESET-ASSERT
+      requirements: [REQ-SIM-016]
+    - id: TR-CORE-HOLD-STOPPED
+      from: STATE-CORE-STOPPED
+      to: STATE-CORE-HELD
+      on: EVT-CORE-RESET-ASSERT
+      effect: reset_req := false
+      requirements: [REQ-SIM-016]
+    - id: TR-CORE-DEBUG-STOP
+      from: STATE-CORE-RUNNING
+      to: STATE-CORE-STOPPED
+      on: EVT-DEBUG-STOP
+      requirements: [REQ-SIM-043]
+    - id: TR-CORE-RESET-REQUEST
+      from: STATE-CORE-RUNNING
+      to: STATE-CORE-STOPPED
+      on: EVT-SYSRESETREQ
+      effect: reset_req := true
+      requirements: [REQ-SIM-038]
+    - id: TR-CORE-RESUME
+      from: STATE-CORE-STOPPED
+      to: STATE-CORE-RUNNING
+      on: EVT-RUN
+      guard: not reset_req
+      description: debug_resume runs the core on from a breakpoint, watchpoint, lockup or debugger halt.
+      requirements: [REQ-SIM-043]
+    - id: TR-CORE-RESET-RESUME
+      from: STATE-CORE-STOPPED
+      to: STATE-CORE-HELD
+      on: EVT-RUN
+      guard: reset_req
+      description: debug_resume performs the requested system reset (HostChip::system_reset; finding F4, fixed);
+        the boot ROM HLE starts the M4 again (TR-CORE-START).
+      effect: reset_req := false; started := false
+      requirements: [REQ-SIM-039]
+    invariants:
+    - id: INV-CORE-RESET-STOPS
+      requirements: [REQ-SIM-038]
+      expr: reset_req implies in_state(STATE-CORE-STOPPED)
+      description: A core that requested a reset does not execute on its own.
+    - id: INV-CORE-RUNS-AFTER-START
+      requirements: [REQ-SIM-016]
+      expr: (in_state(STATE-CORE-RUNNING) or in_state(STATE-CORE-STOPPED)) implies started
+      description: A core executes only after its documented release.
+  - id: SM-SIM-SHARC-CACHE-LINE
+    name: SHARC+ cache line slot
+    description: 'One line slot (set and way) of a SHARC+ L1 cache (sharc plus/cache.rs Cache, LineState; the
+      I-cache uses invalid and clean only). locked is "the slot''s way is locked in SHL1C_CFG"; dropped_locked is "a
+      replacement removed a valid line of a locked way"; lost is "a write-back invalidation dropped a dirty line
+      without writing it back". A replacement in the model is an eviction followed by a fill.'
+    owner: FU-SHARC
+    initial: STATE-SHC-INVALID
+    variables:
+    - {name: locked, type: Boolean, initial: false}
+    - {name: dropped_locked, type: Boolean, initial: false}
+    - {name: lost, type: Boolean, initial: false}
+    states:
+    - id: STATE-SHC-INVALID
+      name: Invalid
+      requirements: [REQ-SIM-100]
+    - id: STATE-SHC-CLEAN
+      name: Valid and clean
+      requirements: [REQ-SIM-100, REQ-SIM-102]
+    - id: STATE-SHC-DIRTY
+      name: Valid and dirty
+      description: Written since the fill (data caches only).
+      requirements: [REQ-SIM-100]
+    transitions:
+    - id: TR-SHC-FILL
+      from: STATE-SHC-INVALID
+      to: STATE-SHC-CLEAN
+      on: EVT-SHC-READ-MISS
+      requirements: [REQ-SIM-100, REQ-SIM-102]
+    - id: TR-SHC-FILL-WRITE
+      from: STATE-SHC-INVALID
+      to: STATE-SHC-DIRTY
+      on: EVT-SHC-WRITE-MISS
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-WRITE-HIT
+      from: STATE-SHC-CLEAN
+      to: STATE-SHC-DIRTY
+      on: EVT-SHC-WRITE
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-WRITE-DIRTY
+      from: STATE-SHC-DIRTY
+      to: STATE-SHC-DIRTY
+      on: EVT-SHC-WRITE
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-EVICT-CLEAN
+      from: STATE-SHC-CLEAN
+      to: STATE-SHC-INVALID
+      on: EVT-SHC-EVICT
+      guard: not locked
+      description: A clean victim is discarded.
+      effect: dropped_locked := locked
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-EVICT-DIRTY
+      from: STATE-SHC-DIRTY
+      to: STATE-SHC-INVALID
+      on: EVT-SHC-EVICT
+      guard: not locked
+      description: A dirty victim is written back first.
+      effect: dropped_locked := locked
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-LOCK-INVALID
+      from: STATE-SHC-INVALID
+      to: STATE-SHC-INVALID
+      on: EVT-SHC-LOCK
+      effect: locked := true
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-LOCK-CLEAN
+      from: STATE-SHC-CLEAN
+      to: STATE-SHC-CLEAN
+      on: EVT-SHC-LOCK
+      effect: locked := true
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-LOCK-DIRTY
+      from: STATE-SHC-DIRTY
+      to: STATE-SHC-DIRTY
+      on: EVT-SHC-LOCK
+      effect: locked := true
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-UNLOCK-INVALID
+      from: STATE-SHC-INVALID
+      to: STATE-SHC-INVALID
+      on: EVT-SHC-UNLOCK
+      effect: locked := false
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-UNLOCK-CLEAN
+      from: STATE-SHC-CLEAN
+      to: STATE-SHC-CLEAN
+      on: EVT-SHC-UNLOCK
+      effect: locked := false
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-UNLOCK-DIRTY
+      from: STATE-SHC-DIRTY
+      to: STATE-SHC-DIRTY
+      on: EVT-SHC-UNLOCK
+      effect: locked := false
+      requirements: [REQ-SIM-100]
+    - id: TR-SHC-INVALIDATE
+      from: STATE-SHC-CLEAN
+      to: STATE-SHC-INVALID
+      on: EVT-SHC-INVALIDATE
+      description: Invalidation ignores locks (PRM 8-12 "Locking is not honored").
+      requirements: [REQ-SIM-101]
+    - id: TR-SHC-INVALIDATE-DIRTY
+      from: STATE-SHC-DIRTY
+      to: STATE-SHC-INVALID
+      on: EVT-SHC-INVALIDATE
+      description: A plain invalidation discards a dirty line (PRM 8-11).
+      requirements: [REQ-SIM-101]
+    - id: TR-SHC-WBI-CLEAN
+      from: STATE-SHC-CLEAN
+      to: STATE-SHC-INVALID
+      on: EVT-SHC-WBI
+      requirements: [REQ-SIM-101]
+    - id: TR-SHC-WBI-DIRTY
+      from: STATE-SHC-DIRTY
+      to: STATE-SHC-INVALID
+      on: EVT-SHC-WBI
+      description: The dirty line is written back, then invalidated.
+      effect: lost := false
+      requirements: [REQ-SIM-101]
+    invariants:
+    - id: INV-SHC-LOCKED-KEPT
+      requirements: [REQ-SIM-100]
+      expr: not dropped_locked
+      description: A replacement never removes a valid line of a locked way.
+    - id: INV-SHC-WBI-KEEPS-DATA
+      requirements: [REQ-SIM-101]
+      expr: not lost
+      description: A write-back invalidation writes every dirty line back before dropping it.
+  - id: SM-SIM-SHARC-SEC
+    name: SHARC+ SEC core interface
+    description: 'The core interface 0 of the system event controller (sharc plus/sec.rs Sec, exec_sys.rs
+      plus_sec_input). request is "SECI is asserted with SEC_CSID", active is "an acknowledged source has not been
+      ended", queued is "an eligible source is pending behind the request or the active ones". Priorities are
+      abstracted: a source that arrives while nothing is active is forwarded, one that arrives while a source is
+      active is forwarded (higher priority) or waits, one that arrives while requesting waits.'
+    owner: FU-SHARC
+    initial: STATE-SEC-IDLE
+    variables:
+    - {name: request, type: Boolean, initial: false}
+    - {name: active, type: Boolean, initial: false}
+    - {name: queued, type: Boolean, initial: false}
+    states:
+    - id: STATE-SEC-IDLE
+      name: Nothing forwarded
+      requirements: [REQ-SIM-105]
+    - id: STATE-SEC-REQUESTING
+      name: SECI asserted, not yet acknowledged
+      requirements: [REQ-SIM-105]
+    transitions:
+    - id: TR-SEC-FORWARD
+      from: STATE-SEC-IDLE
+      to: STATE-SEC-REQUESTING
+      on: EVT-SEC-SOURCE
+      description: The source beats every active one and is forwarded (SEC_CSID, SECI).
+      effect: request := true
+      requirements: [REQ-SIM-105]
+    - id: TR-SEC-WAIT
+      from: STATE-SEC-IDLE
+      to: STATE-SEC-IDLE
+      on: EVT-SEC-SOURCE
+      guard: active
+      description: A source of a priority not above the active one waits for its end.
+      effect: queued := true
+      requirements: [REQ-SIM-105]
+    - id: TR-SEC-QUEUE
+      from: STATE-SEC-REQUESTING
+      to: STATE-SEC-REQUESTING
+      on: EVT-SEC-SOURCE
+      description: A source asserted while a request waits stays pending.
+      effect: queued := true
+      requirements: [REQ-SIM-105]
+    - id: TR-SEC-ACK
+      from: STATE-SEC-REQUESTING
+      to: STATE-SEC-IDLE
+      on: EVT-SEC-ACK
+      guard: not queued
+      description: The forwarded source becomes active; SECI is deasserted.
+      effect: request := false; active := true
+      requirements: [REQ-SIM-105]
+    - id: TR-SEC-ACK-NEXT
+      from: STATE-SEC-REQUESTING
+      to: STATE-SEC-REQUESTING
+      on: EVT-SEC-ACK
+      guard: queued
+      description: The forwarded source becomes active and a queued source of a higher priority is forwarded (HWR
+        6-18 nesting).
+      effect: active := true; queued := false
+      requirements: [REQ-SIM-105]
+    - id: TR-SEC-END
+      from: STATE-SEC-IDLE
+      to: STATE-SEC-IDLE
+      on: EVT-SEC-END
+      guard: not queued
+      effect: active := false
+      requirements: [REQ-SIM-105]
+    - id: TR-SEC-END-FORWARD
+      from: STATE-SEC-IDLE
+      to: STATE-SEC-REQUESTING
+      on: EVT-SEC-END
+      guard: queued
+      description: The end lets a waiting source be forwarded.
+      effect: request := true; queued := false
+      requirements: [REQ-SIM-105]
+    - id: TR-SEC-END-REQUESTING
+      from: STATE-SEC-REQUESTING
+      to: STATE-SEC-REQUESTING
+      on: EVT-SEC-END
+      description: An active source ends while another is requested.
+      requirements: [REQ-SIM-105]
+    invariants:
+    - id: INV-SEC-REQUEST-STATE
+      requirements: [REQ-SIM-105]
+      expr: request == in_state(STATE-SEC-REQUESTING)
+      description: SECI is asserted exactly while a forwarded source waits for its acknowledge.
+    - id: INV-SEC-QUEUE-BEHIND
+      requirements: [REQ-SIM-105]
+      expr: queued implies (request or active)
+      description: A source waits only behind a request or an active source.
+  - id: SM-SIM-DMC-BANK
+    name: SHARC+ DDR3 bank row state
+    description: 'One internal bank of DMC0 (sharc plus/dmc.rs Dmc: open, activate, refresh_wait, command). act is the
+      activation the last access paid: 0 none (open row), 1 tRCD (idle bank), 2 tRP + tRCD (row miss); accessed is
+      "an access happened since the last refresh interval or INIT".'
+    owner: FU-SHARC
+    initial: STATE-DMC-IDLE
+    variables:
+    - {name: act, type: Integer, initial: 0}
+    - {name: accessed, type: Boolean, initial: false}
+    states:
+    - id: STATE-DMC-IDLE
+      name: No open row
+      description: After reset, INIT or the auto-refresh of a new tREF interval.
+      requirements: [REQ-SIM-104]
+    - id: STATE-DMC-OPEN
+      name: Row open
+      description: The row of the last access stays open.
+      requirements: [REQ-SIM-104]
+    transitions:
+    - id: TR-DMC-ACTIVATE
+      from: STATE-DMC-IDLE
+      to: STATE-DMC-OPEN
+      on: EVT-DMC-ACCESS-IDLE
+      effect: act := 1; accessed := true
+      description: An idle bank pays tRCD.
+      requirements: [REQ-SIM-104]
+    - id: TR-DMC-ROW-HIT
+      from: STATE-DMC-OPEN
+      to: STATE-DMC-OPEN
+      on: EVT-DMC-ROW-HIT
+      effect: act := 0; accessed := true
+      description: The open row needs no activation.
+      requirements: [REQ-SIM-104]
+    - id: TR-DMC-ROW-MISS
+      from: STATE-DMC-OPEN
+      to: STATE-DMC-OPEN
+      on: EVT-DMC-ROW-MISS
+      effect: act := 2; accessed := true
+      description: Another row pays precharge and activation; it is open afterwards.
+      requirements: [REQ-SIM-104]
+    - id: TR-DMC-REFRESH
+      from: STATE-DMC-OPEN
+      to: STATE-DMC-IDLE
+      on: EVT-DMC-REFRESH
+      effect: accessed := false
+      description: The auto-refresh closed the row.
+      requirements: [REQ-SIM-104]
+    - id: TR-DMC-INIT
+      from: STATE-DMC-OPEN
+      to: STATE-DMC-IDLE
+      on: EVT-DMC-INIT
+      effect: accessed := false
+      description: INIT closes every row.
+      requirements: [REQ-SIM-104]
+    invariants:
+    - id: INV-DMC-ACCESS-LEAVES-ROW-OPEN
+      requirements: [REQ-SIM-104]
+      expr: accessed implies in_state(STATE-DMC-OPEN)
+      description: After an access its row is open until a refresh interval or INIT.
+    - id: INV-DMC-IDLE-PAYS-TRCD
+      requirements: [REQ-SIM-104]
+      expr: (in_state(STATE-DMC-OPEN) and act == 1) implies accessed
+      description: An activation of an idle bank is the access that opened the row.
+    - id: INV-DMC-ACT-KINDS
+      requirements: [REQ-SIM-104]
+      expr: act >= 0 and act <= 2
+      description: An access pays no activation, tRCD, or tRP plus tRCD.

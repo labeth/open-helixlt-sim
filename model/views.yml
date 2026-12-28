@@ -1,0 +1,99 @@
+schemaVersion: 3
+views:
+- id: VIEW-SYSTEM
+  kind: architecture-intent
+  roots:
+  - FG-SIM-FOUNDATION
+  - FG-SIM-CORES
+  - FG-SIM-CHIPS
+  - FG-SIM-INTEGRATION
+  - FG-SIM-FRONTEND
+  - FG-SIM-TOOLS
+  authoredStatus: in-review
+  authoredStatusExplanation: Crate split per docs/architecture.md; crates are being written.
+- id: VIEW-COMMUNICATION
+  kind: communication
+  roots:
+  - IF-SIGNALS
+  - IF-CPU-PORT
+  - IF-GDB-RSP
+  - IF-USBIP
+  - IF-AUDIO-IO
+  - IF-FIRMWARE-LOAD
+  - IF-TRACE
+  excludeKinds:
+  - referenced_element
+- id: VIEW-PHYSICAL
+  kind: physical
+  roots:
+  - HW-BOARD
+  audience: hardware
+  abstraction: assembly
+  authoredStatus: draft
+  authoredStatusExplanation: The simulated target board per the open-helixlt specs (unverified on a unit).
+- id: VIEW-DEPLOYMENT
+  kind: deployment
+  roots:
+  - DEP-DEV-PC
+- id: VIEW-RUN-FLOW
+  kind: interaction-flow
+  roots:
+  - FLOW-RUN-USER-FIRMWARE
+- id: VIEW-RUN-STATES
+  kind: state-lifecycle
+  roots:
+  - STATE-RESET
+- id: VIEW-VERIFICATION
+  kind: security
+  roots:
+  - CTRL-VER-MANUAL-TESTS
+  - CTRL-VER-DIFFERENTIAL
+  - CTRL-VER-OWN-FIRMWARE
+  - CTRL-VER-PRIVATE-VENDOR-RUNS
+  - CTRL-VER-UNIT-CAPTURES
+  - CTRL-PROVENANCE-SCAN
+  - CTRL-DETERMINISM-CHECK
+  authoredStatus: draft
+  authoredStatusExplanation: Verification strategy and provenance controls with their risks.
+- id: VIEW-TRACEABILITY
+  kind: traceability
+  roots:
+  - FU-ARMV7M
+  - FU-SHARC
+  - FU-COSIM
+  maxDepth: 1
+design:
+  id: DESIGN-HELIXLT-SIM
+  title: open-helixlt-sim Architecture
+  functionalGroups:
+  - id: FG-SIM-FOUNDATION
+    views:
+      architecture_intent:
+        title: Foundation
+        narrative: Time base, clocks, scheduler, signals and tracing.
+  - id: FG-SIM-CORES
+    views:
+      architecture_intent:
+        title: Processor cores
+        narrative: Cortex-M4F/M0 and SHARC interpreters written from the architecture manuals.
+  - id: FG-SIM-CHIPS
+    views:
+      architecture_intent:
+        title: On-chip peripherals and off-chip devices
+        narrative: Register-exact LPC4350, panel MCU and ADSP-2146x peripherals; eMMC, memories, LCD, converters
+          and controls.
+  - id: FG-SIM-INTEGRATION
+    views:
+      architecture_intent:
+        title: Board integration
+        narrative: Board wiring per the specs, the co-simulation loop and the GDB stubs.
+  - id: FG-SIM-FRONTEND
+    views:
+      architecture_intent:
+        title: Front end and host connections
+        narrative: The CLI, audio files and USB/IP.
+  - id: FG-SIM-TOOLS
+    views:
+      architecture_intent:
+        title: Developer tools
+        narrative: SHARC disassembler, assembler and image tools.

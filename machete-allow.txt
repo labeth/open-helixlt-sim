@@ -1,0 +1,2 @@
+# cargo-machete findings that are accepted: "crate dependency  # reason, date" (scripts/lint.sh).
+board md-5  # false positive: the library name is md5 (2026-11-27)

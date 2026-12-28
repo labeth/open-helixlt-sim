@@ -1,0 +1,37 @@
+[package]
+name = "helixlt-sim"
+description = "Command line of the Helix LT simulator: load a package or own images, run, audio files, screenshots, scripted inputs, USB/IP, GDB"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sim-core = { path = "../sim-core" }
+board = { path = "../board" }
+lpc40xx = { path = "../lpc40xx" }
+lpc43xx = { path = "../lpc43xx" }
+armv7m = { path = "../armv7m" }
+sharc = { path = "../sharc" }
+devices = { path = "../devices" }
+usbip = { path = "../usbip" }
+webui = { path = "../webui", optional = true }
+minifb = { version = "0.27", optional = true }
+cpal = { version = "0.15", optional = true }
+crc32fast = "1.5"
+sha2 = "0.11"
+clap = { version = "4.5", features = ["derive"] }
+
+[features]
+default = ["web"]
+# Web front end (--web): HTTP + WebSocket server and page, no extra dependencies.
+web = ["dep:webui"]
+# Live audio through JACK/PipeWire and a live LCD window need system libraries; off by default.
+live-audio = ["dep:cpal"]
+window = ["dep:minifb"]
+# Arm JIT tier (armv7m feature jit).
+jit = ["board/jit"]
+# Snapshots to file (--save-snapshot / --load-snapshot).
+snapshot = ["board/snapshot", "usbip/snapshot"]
+
+[lints]
+workspace = true

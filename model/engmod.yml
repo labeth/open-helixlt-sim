@@ -1,0 +1,177 @@
+schemaVersion: 3
+module:
+  path: github.com/labeth/open-helixlt-sim/model@v0
+  version: v0.1.0
+  modelId: helixlt-sim
+  title: open-helixlt-sim engineering model
+  introduction: A deterministic, cycle-approximate simulator of the whole Helix LT hardware - host LPC4350 (Cortex-M4F
+    and Cortex-M0), two ADSP-21469 SHARC DSPs, the panel MCU, eMMC, LCD, converters, controls and the USB device
+    port - written from public manuals and the open-helixlt specifications. It runs the firmware the user supplies,
+    so firmware can be validated here before it touches a unit.
+  kind: system
+documents:
+  catalog: [catalog.yml]
+  requirements: [requirements.yml]
+  architecture: [architecture.yml]
+  behavior: [behavior.yml]
+  assurance: [assurance.yml]
+  compliance: [compliance.yml]
+  views: [views.yml]
+  decisions: [decisions.yml]
+dependencies:
+- alias: tc
+  path: github.com/labeth/open-sharc-toolchain/model@v0
+  version: v0.1.0
+  publications:
+  - public
+lifecycle:
+  tier: product
+  bundles:
+  - foundation
+  - security
+  tierDecision: ADR-SIM-MODEL-TIER
+requirementLinks: strict
+publications:
+- id: public
+  architecture:
+  - FG-SIM-FOUNDATION
+  - FG-SIM-CORES
+  - FG-SIM-CHIPS
+  - FG-SIM-INTEGRATION
+  - FG-SIM-FRONTEND
+  - FG-SIM-TOOLS
+  - FU-SIM-CORE
+  - FU-ARMV7M
+  - FU-SHARC
+  - FU-ADSP2146X
+  - FU-LPC43XX
+  - FU-LPC40XX
+  - FU-DEVICES
+  - FU-BOARD
+  - FU-COSIM
+  - FU-GDB
+  - FU-USBIP
+  - FU-CLI
+  - FU-TOOLS
+  - CAP-SIM-FIDELITY
+  - CAP-SIM-DETERMINISM
+  - CAP-SIM-USER-FIRMWARE
+  - CAP-SIM-OBSERVABILITY
+  - CAP-SIM-AUDIO
+  - CAP-SIM-USB
+  - CAP-SIM-PROVENANCE
+  - CAP-SIM-CONFIDENCE
+  - ACT-FW-DEVELOPER
+  - ACT-OWNER
+  - ACT-MAINTAINER
+  - ACT-PC-HOST
+  - ACT-GDB-CLIENT
+  - IF-SIGNALS
+  - IF-CPU-PORT
+  - IF-TRACE
+  - IF-GDB-RSP
+  - IF-USBIP
+  - IF-CLI
+  - IF-AUDIO-IO
+  - IF-FIRMWARE-LOAD
+  - DO-FIRMWARE
+  - DO-TRACE
+  - DO-AUDIO-FRAME
+  - DO-SIGNAL
+  - FU-SIM-POLICY
+  - IF-SNAPSHOT-FILE
+  - IF-WEB-UI
+  - DO-SNAPSHOT
+  - DO-PAGE-INPUT
+  requirements:
+  - REQ-SIM-001
+  - REQ-SIM-002
+  - REQ-SIM-003
+  - REQ-SIM-004
+  - REQ-SIM-005
+  - REQ-SIM-006
+  - REQ-SIM-007
+  - REQ-SIM-008
+  - REQ-SIM-009
+  - REQ-SIM-010
+  - REQ-SIM-011
+  - REQ-SIM-012
+  - REQ-SIM-013
+  - REQ-SIM-014
+  - REQ-SIM-015
+  - REQ-SIM-016
+  - REQ-SIM-017
+  - REQ-SIM-018
+  - REQ-SIM-020
+  - REQ-SIM-021
+  - REQ-SIM-022
+  - REQ-SIM-023
+  - REQ-SIM-030
+  - REQ-SIM-031
+  - REQ-SIM-032
+  - REQ-SIM-040
+  - REQ-SIM-041
+  - REQ-SIM-042
+  - REQ-SIM-043
+  - REQ-SIM-044
+  - REQ-SIM-045
+  - REQ-SIM-050
+  - REQ-SIM-051
+  - REQ-SIM-052
+  - REQ-SIM-053
+  - REQ-SIM-060
+  - REQ-SIM-061
+  - REQ-SIM-062
+  - REQ-SIM-070
+  - REQ-SIM-071
+  - REQ-SIM-072
+  - REQ-SIM-073
+  - REQ-SIM-080
+  - REQ-SIM-081
+  - REQ-SIM-082
+  - REQ-SIM-090
+  - REQ-SIM-100
+  - REQ-SIM-101
+  - REQ-SIM-102
+  - REQ-SIM-103
+  - REQ-SIM-104
+  - REQ-SIM-105
+  - REQ-SIM-106
+  - REQ-SIM-107
+  - REQ-SIM-108
+  - REQ-SIM-109
+  - REQ-SIM-110
+  - REQ-SIM-111
+  - REQ-SIM-112
+  - REQ-SIM-113
+  - REQ-SIM-117
+  - REQ-SIM-118
+  - REQ-SIM-024
+  - REQ-SIM-025
+  - REQ-SIM-026
+  - REQ-SIM-027
+  - REQ-SIM-033
+  - REQ-SIM-034
+  - REQ-SIM-035
+  - REQ-SIM-036
+  - REQ-SIM-037
+  - REQ-SIM-038
+  - REQ-SIM-039
+  - REQ-SIM-046
+  - REQ-SIM-047
+  - REQ-SIM-048
+  - REQ-SIM-063
+  - REQ-SIM-064
+  - REQ-SIM-065
+  - REQ-SIM-066
+inferenceHints:
+  exclude:
+  - target/**
+health:
+  exclude:
+  - target/**
+  - fuzz/target/**
+  baseline:
+    file: health-baseline.json
+    decision: DEC-SIM-HEALTH-BASELINE
+  policyDecision: ADR-SIM-NO-REQUIREMENT-DEFERS

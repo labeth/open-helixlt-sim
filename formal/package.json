@@ -1,0 +1,9 @@
+{
+  "name": "open-helixlt-sim-formal",
+  "private": true,
+  "description": "Quint specifications of the simulator scheduling (docs/formal-verification.md)",
+  "license": "GPL-3.0-or-later",
+  "devDependencies": {
+    "@informalsystems/quint": "0.34.0"
+  }
+}

@@ -1,0 +1,341 @@
+schemaVersion: 3
+assurance:
+  controls:
+  - id: CTRL-VER-MANUAL-TESTS
+    name: Manual-derived unit tests
+    category: verification
+    description: Every crate has unit tests derived from its manual (instruction pseudocode, register tables, timing
+      formulas, manual examples), each citing the page; conformance suites for the CPU cores cover flags and edge
+      cases.
+  - id: CTRL-VER-DIFFERENTIAL
+    name: Differential testing
+    category: verification
+    description: The Arm cores are compared with an independent dev-time oracle on random instruction streams; the
+      SHARC core is compared with the toolchain's sir interpreter and with the manual-derived C prototype decoder;
+      differences are triaged against the manual.
+  - id: CTRL-VER-OWN-FIRMWARE
+    name: Own test firmware
+    category: verification
+    description: Test firmware we write for each chip (boot, clocks, interrupts, DMA, each peripheral, inter-chip
+      links) runs in CI on the simulator and, later, on a unit, giving the same results in both.
+  - id: CTRL-VER-PRIVATE-VENDOR-RUNS
+    name: Private vendor-firmware runs
+    category: verification
+    description: The private harness outside the repository boots the real workload; it measures unmodelled accesses,
+      boot progress and the user-visible behaviour. A fact learnt there names that origin; others cannot repeat the run.
+  - id: CTRL-VER-UNIT-CAPTURES
+    name: Real-unit captures
+    category: verification
+    description: 'Captures from a unit (logic-analyser traces of SPI, UART, I2S, USB traffic, audio recordings,
+      screen photos) are compared with the simulator''s traces for the same scenario. Version rule: the specs and the emulation target the maker''s firmware 3.80.0, and a unit may run another version. The version is read first, and a capture is labelled with it; one of another version never confirms or contradicts 3.80 behaviour, and is never a requirement source; only version-independent facts (USB and other standard rules, and hardware measured
+      with our own test firmware) count as evidence.'
+  - id: CTRL-PROVENANCE-SCAN
+    name: Provenance scan before push
+    category: provenance
+    description: Before each push the repository is scanned for vendor names, vendor strings, vendor source-file
+      names and vendor code addresses; any hit blocks the push until the owning crate removes it.
+  - id: CTRL-DETERMINISM-CHECK
+    name: Determinism check
+    category: verification
+    description: A CI scenario runs twice and on two machines; trace and output hashes must match.
+  - id: CTRL-SIM-PUBLICATION-GATE
+    name: Publication gate
+    category: provenance
+    description: 'The repository becomes public only when
+      docs/publication-blockers.md lists no open item: every finding on provenance or licences is recorded there and
+      resolved first, that is fixed, or ruled acceptable by the owner.'
+  risks:
+  - id: RISK-SIM-UNDOCUMENTED
+    title: Firmware depends on undocumented hardware behaviour
+    statement: Manuals leave behaviour unspecified (reserved bits, ROM side effects, power-up contents); firmware
+      that depends on it can pass here and fail on a unit.
+    status: open
+    likelihood: medium
+    impact: high
+    response: mitigate
+    owner: ACT-MAINTAINER
+    appliesTo:
+    - FU-LPC43XX
+    - FU-LPC40XX
+    - FU-ADSP2146X
+    - FU-DEVICES
+    relatedControls:
+    - CTRL-VER-UNIT-CAPTURES
+    - CTRL-VER-PRIVATE-VENDOR-RUNS
+    rationale: Reported as unmodelled (REQ-SIM-009); open questions per crate in docs/open-questions.md.
+  - id: RISK-SIM-TIMING
+    title: Timing outside the stated bounds
+    statement: Cycle-approximate timing (no wait states, contention or pipeline stalls) can hide races that appear
+      on a unit.
+    status: open
+    likelihood: medium
+    impact: high
+    response: mitigate
+    owner: ACT-MAINTAINER
+    appliesTo:
+    - FU-ARMV7M
+    - FU-SHARC
+    - FU-COSIM
+    relatedControls:
+    - CTRL-VER-UNIT-CAPTURES
+    rationale: Bounds stated per crate (REQ-SIM-010); timing-sensitive scenarios compared with captures.
+  - id: RISK-SIM-SPECS-UNVERIFIED
+    title: Board specifications not yet checked on a unit
+    statement: Every hardware fact in the open-helixlt specs is unverified until measured on a unit, so the board
+      wiring may be wrong.
+    status: open
+    likelihood: medium
+    impact: high
+    response: mitigate
+    owner: ACT-OWNER
+    appliesTo:
+    - FU-BOARD
+    - FU-DEVICES
+    relatedControls:
+    - CTRL-VER-UNIT-CAPTURES
+    rationale: Checked by real-unit captures under the version rule of CTRL-VER-UNIT-CAPTURES (captures of another
+      version do not verify 3.80 facts).
+  - id: RISK-SIM-ORACLE-SHARED-BUG
+    title: Oracle and model share a misreading
+    statement: Differential tests miss errors that the oracle or the manual-derived tests share with the model.
+    status: open
+    likelihood: low
+    impact: medium
+    response: mitigate
+    owner: ACT-MAINTAINER
+    appliesTo:
+    - FU-ARMV7M
+    - FU-SHARC
+    relatedControls:
+    - CTRL-VER-DIFFERENTIAL
+    - CTRL-VER-OWN-FIRMWARE
+  - id: RISK-SIM-PROVENANCE-LEAK
+    title: Vendor content enters the public repository
+    statement: Knowledge from the private vendor-firmware runs leaks into code, tests or docs as the maker's strings, names, addresses or code.
+    status: open
+    likelihood: medium
+    impact: high
+    response: mitigate
+    owner: ACT-MAINTAINER
+    appliesTo:
+    - FU-SIM-CORE
+    - FU-ARMV7M
+    - FU-SHARC
+    - FU-ADSP2146X
+    - FU-LPC43XX
+    - FU-LPC40XX
+    - FU-DEVICES
+    - FU-BOARD
+    - FU-USBIP
+    - FU-CLI
+    - FU-TOOLS
+    relatedControls:
+    - CTRL-PROVENANCE-SCAN
+  - id: RISK-SIM-NO-REQUIREMENT
+    title: Functions that serve no requirement
+    statement: A few tool and front-end functions (source-level debugger and profiler, speed counters and benchmarks,
+      semihosting, the web UI display and synth, the lint ratchet) serve no approved requirement, so they carry no
+      TRLC-LINKS; each is either a requirement gap or code that can go.
+    status: open
+    likelihood: low
+    impact: low
+    response: mitigate
+    owner: ACT-OWNER
+  - id: RISK-SIM-LINKS-PENDING
+    title: Implemented requirements not yet linked
+    statement: Behaviour exists in code and tests, but the owner has not yet added the TRLC-LINKS markers that show
+      it.
+    status: open
+    likelihood: low
+    impact: medium
+    response: mitigate
+    owner: ACT-MAINTAINER
+  - id: RISK-SIM-UNBUILT
+    title: Required features not built yet
+    statement: Approved requirements whose features are planned but not implemented.
+    status: open
+    likelihood: low
+    impact: medium
+    response: mitigate
+    owner: ACT-OWNER
+  - id: RISK-SIM-AI-DECIDES
+    title: Decisions and requirement approvals made by AI agents are wrong
+    statement: 'Under the AI decides option (ADR-SIM-MODEL-TIER), AI agents accept decisions and approve requirements
+      of this model without a person''s review first; a wrong design choice, or a requirement approved with a
+      wrong or weakened meaning, then stands in the model and the code until the owner audits it.'
+    status: accepted
+    likelihood: medium
+    impact: medium
+    response: accept
+    rationale: 'Every record an AI agent makes is listed as an acceptance.ai_decided warning for the owner''s
+      audit; risks, threat scenarios, tier and information-class decisions and the tier decision itself stay
+      accepted by a person only; the owner turns the option off with AI decides: no in ADR-SIM-MODEL-TIER.'
+    acceptedBy:
+      actor: '@labeth'
+      role: owner
+      date: '2026-12-13'
+      statement: 'RISK-SIM-AI-DECIDES is accepted by the owner on 2026-12-13.'
+      independence: other-person
+  poamItems:
+  - id: POAM-SIM-NO-REQUIREMENT
+    riskRef: RISK-SIM-NO-REQUIREMENT
+    milestone: tier:product
+    status: planned
+    dueDate: '2027-03-31'
+    responsibleRole: ACT-OWNER
+    reason: Every other function carries TRLC-LINKS to the requirement it implements or verifies. The functions in
+      these files serve no approved requirement; the owner decides per file whether a requirement is missing or the
+      code goes. One entry per file, so a new unlinked function anywhere else is an error.
+    artifacts:
+    - path: crates/sharc/src/dap.rs
+      description: 'SHARC source-level debugger (Debug Adapter Protocol server): no requirement covers a DAP debugger (REQ-SIM-043 is the GDB stub).'
+    - path: crates/sharc/src/json.rs
+      description: 'JSON reader and writer of the DAP server and the profiler output.'
+    - path: crates/sharc/src/profile.rs
+      description: 'SHARC function, line and loop profiler: no profiling requirement.'
+    - path: crates/sharc/tests/debugger.rs
+      description: 'Tests of the DAP debugger and the profiler above.'
+    - path: crates/tools/src/bin/sharc-dbg.rs
+      description: 'Command-line front end of the SHARC debugger.'
+    - path: crates/helixlt-sim/src/main.rs
+      description: 'elf_functions: symbol table of the host profiler (no profiling requirement).'
+    - path: crates/board/src/cosim.rs
+      description: 'Speed report and per-chip counters (simulation speed, not simulated behaviour).'
+    - path: crates/board/src/dsp.rs
+      description: 'DspChip.counters: speed counters for the speed report.'
+    - path: crates/board/src/host.rs
+      description: 'HostChip.counters (speed report) and Arm semihosting (test-firmware exit, no requirement), with its test.'
+    - path: crates/board/src/panel.rs
+      description: 'PanelChip.counters: speed counters for the speed report.'
+    - path: crates/armv7m/benches/mips.rs
+      description: 'Cortex-M interpreter speed benchmark: no performance requirement.'
+    - path: crates/sharc/examples/bench.rs
+      description: 'SHARC speed benchmark: no performance requirement.'
+    - path: crates/helixlt-sim/src/web/mod.rs
+      description: 'Web UI page plumbing and display publishing: no requirement covers a live display view (REQ-SIM-045 is the screenshot file).'
+    - path: crates/helixlt-sim/src/window.rs
+      description: 'Live window drawing (LCD and LED rings): no live display requirement.'
+    - path: crates/webui/src/lib.rs
+      description: 'Web UI server start, status and display tiles: no live display requirement.'
+    - path: crates/webui/src/guitar.rs
+      description: 'Built-in guitar synth of the web UI: no requirement covers a synthetic input source.'
+    - path: scripts/lint-ratchet.py
+      description: 'Clippy lint ratchet (repository tooling, no product requirement).'
+    defers:
+    - code: code.missing_trlc_link
+      path: crates/sharc/src/dap.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc/src/json.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc/src/profile.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc/tests/debugger.rs
+    - code: code.missing_trlc_link
+      path: crates/tools/src/bin/sharc-dbg.rs
+    - code: code.missing_trlc_link
+      path: crates/helixlt-sim/src/main.rs
+    - code: code.missing_trlc_link
+      path: crates/board/src/cosim.rs
+    - code: code.missing_trlc_link
+      path: crates/board/src/dsp.rs
+    - code: code.missing_trlc_link
+      path: crates/board/src/host.rs
+    - code: code.missing_trlc_link
+      path: crates/board/src/panel.rs
+    - code: code.missing_trlc_link
+      path: crates/armv7m/benches/mips.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc/examples/bench.rs
+    - code: code.missing_trlc_link
+      path: crates/helixlt-sim/src/web/mod.rs
+    - code: code.missing_trlc_link
+      path: crates/helixlt-sim/src/window.rs
+    - code: code.missing_trlc_link
+      path: crates/webui/src/lib.rs
+    - code: code.missing_trlc_link
+      path: crates/webui/src/guitar.rs
+    - code: code.missing_trlc_link
+      path: scripts/lint-ratchet.py
+  - id: POAM-SIM-UNBUILT
+    riskRef: RISK-SIM-UNBUILT
+    milestone: tier:product
+    status: planned
+    dueDate: '2027-06-30'
+    responsibleRole: ACT-OWNER
+    reason: Three requirements describe features that are not built yet (live audio, comparison with real-unit
+      captures, the confidence campaign on a unit); they stay approved and unlinked until those features exist.
+    artifacts:
+    - path: model/requirements.yml
+      description: 'Reason per requirement (not built yet): REQ-SIM-053: live audio (JACK/PipeWire) is a placeholder
+        feature; REQ-SIM-081: comparison with real-unit captures needs captures and a compare command; REQ-SIM-082:
+        the confidence campaign needs firmware runs on a unit.'
+    defers:
+    - code: requirement.orphan
+      path: requirements[REQ-SIM-053]
+    - code: requirement.unsatisfied
+      path: requirements[REQ-SIM-053]
+    - code: requirement.orphan
+      path: requirements[REQ-SIM-081]
+    - code: requirement.unsatisfied
+      path: requirements[REQ-SIM-081]
+    - code: requirement.orphan
+      path: requirements[REQ-SIM-082]
+    - code: requirement.unsatisfied
+      path: requirements[REQ-SIM-082]
+  controlVerifications:
+  - id: CV-VER-MANUAL-TESTS
+    controlRef: CTRL-VER-MANUAL-TESTS
+    method: test
+    status: not-run
+    owner: ACT-MAINTAINER
+    findings:
+    - Strategy defined; no crate has reported results yet.
+  - id: CV-VER-DIFFERENTIAL
+    controlRef: CTRL-VER-DIFFERENTIAL
+    method: test
+    status: not-run
+    owner: ACT-MAINTAINER
+    findings:
+    - Strategy defined; no crate has reported results yet.
+  - id: CV-VER-OWN-FIRMWARE
+    controlRef: CTRL-VER-OWN-FIRMWARE
+    method: test
+    status: not-run
+    owner: ACT-MAINTAINER
+    findings:
+    - Strategy defined; no crate has reported results yet.
+  - id: CV-VER-PRIVATE-VENDOR-RUNS
+    controlRef: CTRL-VER-PRIVATE-VENDOR-RUNS
+    method: exercise
+    status: not-run
+    owner: ACT-MAINTAINER
+    findings:
+    - Strategy defined; no crate has reported results yet.
+  - id: CV-VER-UNIT-CAPTURES
+    controlRef: CTRL-VER-UNIT-CAPTURES
+    method: exercise
+    status: not-run
+    owner: ACT-OWNER
+    findings:
+    - Strategy defined; no crate has reported results yet.
+  - id: CV-PROVENANCE-SCAN
+    controlRef: CTRL-PROVENANCE-SCAN
+    method: audit
+    status: not-run
+    owner: ACT-MAINTAINER
+    findings:
+    - Strategy defined; no crate has reported results yet.
+  - id: CV-DETERMINISM-CHECK
+    controlRef: CTRL-DETERMINISM-CHECK
+    method: test
+    status: not-run
+    owner: ACT-MAINTAINER
+    findings:
+    - Strategy defined; no crate has reported results yet.
+  - id: CV-SIM-PUBLICATION-GATE
+    controlRef: CTRL-SIM-PUBLICATION-GATE
+    method: audit
+    status: partial
+    owner: ACT-MAINTAINER
+    findings:
+    - Open items are listed in docs/publication-blockers.md and reviewed on every model pass.

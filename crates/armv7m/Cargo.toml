@@ -1,0 +1,30 @@
+[package]
+name = "armv7m"
+description = "Cortex-M4F (Armv7E-M + FPv4-SP), Cortex-M3 (Armv7-M) and Cortex-M0 (Armv6-M) interpreters with NVIC, SCB, SysTick, MPU and a GDB stub"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+cranelift-codegen = { version = "0.134", optional = true }
+cranelift-frontend = { version = "0.134", optional = true }
+cranelift-jit = { version = "0.134", optional = true }
+cranelift-module = { version = "0.134", optional = true }
+cranelift-native = { version = "0.134", optional = true }
+
+[features]
+# Serialisable state (serde derives) for snapshots to file.
+snapshot = ["dep:serde"]
+# Native-code tier (Cranelift) for hot basic blocks.
+jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-native"]
+
+[dev-dependencies]
+libc = "0.2"
+
+[[bench]]
+name = "mips"
+harness = false
+
+[lints]
+workspace = true

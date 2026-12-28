@@ -1,0 +1,1245 @@
+schemaVersion: 3
+lintRun:
+  id: helixlt-sim-requirements
+  mode: strict
+  catalogRef: ./catalog.yml
+requirements:
+- id: REQ-SIM-001
+  title: Instruction-exact Cortex-M cores
+  text: When a simulated Cortex-M core executes an instruction, the simulator shall produce the register, flag,
+    memory and exception effects that the Armv7-M or Armv6-M Architecture Reference Manual defines for that instruction.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-ARMV7M
+  - FLOW-BOARD-STEP
+  verificationMethods: &id001
+  - test
+  - inspection
+  verificationCriteria: Conformance tests per instruction derived from the ARM pseudocode (flags and edge cases)
+    pass, and differential runs against the dev-time oracle on random instruction streams show no unexplained difference.
+- id: REQ-SIM-002
+  title: Instruction-exact SHARC core
+  text: When the simulated SHARC core executes an instruction, the simulator shall produce the register, flag, memory,
+    loop-stack and interrupt effects that the SHARC Processor Programming Reference defines for that instruction
+    in SISD and SIMD mode.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-SHARC
+  - FLOW-BOARD-STEP
+  verificationMethods:
+  - test
+  - inspection
+  - analysis
+  verificationCriteria: Conformance tests per instruction group derived from the Programming Reference (including
+    SIMD, multifunction and conditional forms) pass, and assembled manual examples give the documented results.
+- id: REQ-SIM-003
+  title: Bit-exact floating point
+  text: When a core executes a floating-point instruction, the simulator shall produce the bit pattern, rounding,
+    denormal handling and exception flags that the core's manual defines, including the SHARC 40-bit extended format.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-ARMV7M
+  - FU-SHARC
+  - FLOW-BOARD-STEP
+  verificationMethods: &id002
+  - test
+  verificationCriteria: Tests cover each rounding mode, denormals, NaN and infinity propagation and every flag,
+    per the FPv4-SP and SHARC arithmetic chapters.
+- id: REQ-SIM-004
+  title: Pending exception taken at once
+  text: When a pending exception's priority exceeds the current execution priority, the simulator shall take the
+    exception before the next instruction executes, including directly after the instruction that lowered the execution
+    priority.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-ARMV7M
+  - FLOW-BOARD-STEP
+  verificationMethods: *id002
+  verificationCriteria: Tests unmask a pending interrupt with CPSIE, MSR PRIMASK and MSR BASEPRI and check the exception
+    is entered before the following instruction.
+  notes: 'Lesson from the Unicorn prototype: a missed pending exception after CPSIE looked like a firmware deadlock
+    (ADR-SIM-OWN-CPU-INTERPRETERS).'
+- id: REQ-SIM-005
+  title: Exception vectoring by the core model
+  text: When an exception is taken, the simulator shall stack the frame, select the vector, update the exception
+    state and perform the exception return exactly as the architecture manual's pseudocode defines, including tail
+    chaining, late arrival and lazy floating-point stacking.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-ARMV7M
+  - FLOW-BOARD-STEP
+  verificationMethods: *id002
+  verificationCriteria: Tests derived from the ExceptionEntry, ExceptionReturn and lazy-stacking pseudocode pass
+    for every EXC_RETURN value.
+- id: REQ-SIM-006
+  title: SEV sets the event register
+  text: When a core executes SEV, the simulator shall set the event register of that core and of every core the
+    board wires to its event output.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-ARMV7M
+  - FU-BOARD
+  - FLOW-BOARD-STEP
+  verificationMethods: *id002
+  verificationCriteria: A test with the M4 and M0 shows WFE on one core returns after SEV on the other (UM10503
+    CREG event wiring).
+- id: REQ-SIM-007
+  title: Single side effect per register access
+  text: The simulator shall perform each peripheral register access of an executed instruction exactly once.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-ARMV7M
+  - FU-SHARC
+  - FU-BOARD
+  verificationMethods: *id002
+  verificationCriteria: Tests with FIFO and read-to-clear registers show one pop and one clear per load; no access
+    is replayed when execution stops inside an access.
+  notes: 'Lesson from the Unicorn prototype: stopping inside an MMIO callback restarted the instruction and replayed
+    the access.'
+- id: REQ-SIM-008
+  title: Register-exact peripherals
+  text: When firmware accesses a peripheral register, the simulator shall apply the reset value, read-only and reserved
+    bits, write-one-to-clear fields and side effects that the chip's user manual documents for that register.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-LPC43XX
+  - FU-LPC40XX
+  - FU-ADSP2146X
+  - FLOW-BOARD-STEP
+  verificationMethods: *id001
+  verificationCriteria: Per-register tests derived from the register tables (reset value, writable mask, side effects);
+    every modelled register cites its manual section.
+  sourceRefs:
+  - CODE-CRATES-LPC43XX-SRC-BUS-RS
+- id: REQ-SIM-009
+  title: Unmodelled behaviour reported
+  text: If firmware uses unmodelled behaviour, then the simulator shall report the core, program counter, address
+    and access and apply the configured stop-or-continue policy.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-ARMV7M
+  - FU-SHARC
+  - FU-LPC43XX
+  - FU-LPC40XX
+  - FU-ADSP2146X
+  - FU-DEVICES
+  verificationMethods: *id002
+  verificationCriteria: Tests touch an unmodelled register and an undefined encoding and check the report and both
+    policies; no unmodelled access is silently ignored.
+  sourceRefs:
+  - CODE-CRATES-LPC43XX-SRC-DIAG-RS
+- id: REQ-SIM-010
+  title: Instruction timing
+  text: The simulator shall charge each executed instruction the cycle count that the core's technical reference
+    manual gives.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-ARMV7M
+  - FU-SHARC
+  verificationMethods: *id001
+  verificationCriteria: Tests check cycle counts for each instruction class against the TRM tables; inspection of
+    the crate README finds the list of unmodelled effects (wait states, pipeline stalls, bus contention) with bounds.
+  notes: 'Cycle-approximate with stated bounds (ADR-SIM-PICOSECOND-QUANTUM): each crate README lists every timing
+    effect it does not model (wait states, pipeline stalls, bus contention) with its maximum error.'
+- id: REQ-SIM-011
+  title: Peripheral transfer timing
+  text: When a peripheral transfers a word on an external interface, the simulator shall complete the word at the
+    time that the programmed clock, divider and word length give, within one cycle of that peripheral's clock.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-LPC43XX
+  - FU-LPC40XX
+  - FU-ADSP2146X
+  - FU-DEVICES
+  - FLOW-BOARD-STEP
+  verificationMethods: *id002
+  verificationCriteria: Tests program SSP, UART, SPORT and SD/MMC rates and check completion times against the formula
+    from the manual.
+  notes: 'Lesson from the prototype: SSP DMA without bit-rate time ran the DSP link 40 times too fast.'
+- id: REQ-SIM-012
+  title: Clock tree
+  text: When firmware changes a clock setting, the simulator shall clock the affected cores and peripherals at the
+    resulting frequency from the documented lock or switch time onwards.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-LPC43XX
+  - FU-LPC40XX
+  - FU-ADSP2146X
+  - FU-BOARD
+  - FLOW-BOARD-STEP
+  verificationMethods: *id002
+  verificationCriteria: Tests change CGU, PMCTL and panel PLL settings and check the instruction and peripheral
+    rates afterwards.
+  sourceRefs:
+  - CODE-CRATES-LPC43XX-SRC-CLOCKS-RS
+- id: REQ-SIM-013
+  title: Cross-chip latency bound
+  text: The simulator shall deliver every inter-chip signal to the receiving chip no later than one quantum after
+    the sending chip's timestamp, and synchronous exchanges within the same instruction.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-COSIM
+  - FU-BOARD
+  verificationMethods: *id002
+  verificationCriteria: Co-simulation tests measure signal delivery latency for each signal kind against the quantum.
+  sourceRefs:
+  - CODE-CRATES-SIM-CORE-SRC-SIGNAL-RS
+- id: REQ-SIM-014
+  title: High-level emulation of non-public boot ROMs
+  text: Where a boot ROM is non-public, the simulator shall reproduce the boot sequence and ROM API effects that
+    the chip's user manual documents through high-level emulation.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-LPC43XX
+  - FU-LPC40XX
+  verificationMethods: *id001
+  verificationCriteria: Tests boot synthetic images from each documented boot source and call each documented ROM
+    API (IAP/ISP); each HLE routine cites the manual section.
+- id: REQ-SIM-015
+  title: SHARC SPI slave boot
+  text: When the host boots a DSP over SPI, the simulator shall load the boot stream into the DSP as the ADSP-2146x
+    loader manual and hardware reference document for SPI slave boot.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-ADSP2146X
+  - FLOW-RUN-USER-FIRMWARE
+  verificationMethods: *id002
+  verificationCriteria: A boot stream built by our own tools boots the simulated DSP; block tags, final init and
+    the kernel load follow the loader manual.
+- id: REQ-SIM-016
+  title: Dual-core host controller
+  text: The simulator shall run the LPC4350 Cortex-M4F and Cortex-M0 as two cores sharing the LPC4350 memory map,
+    with M0 reset control and the inter-core events that UM10503 documents.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-LPC43XX
+  - FU-BOARD
+  verificationMethods: *id002
+  verificationCriteria: Own test firmware starts the M0 from the M4 and exchanges events and shared memory.
+- id: REQ-SIM-017
+  title: Board wiring per the specifications
+  text: The simulator shall connect the chips and devices as the open-helixlt specifications describe, each connection
+    citing its specification section.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-BOARD
+  verificationMethods: &id003
+  - inspection
+  verificationCriteria: 'Inspection of the board crate: every pin, bus and interrupt connection cites a spec section;
+    open wiring questions are in docs/open-questions.md.'
+- id: REQ-SIM-018
+  title: Off-chip devices
+  text: The simulator shall model the eMMC card per JEDEC, the SDRAM and DDR2 arrays, the LCD panel, the converters,
+    the LED drivers and the control inputs at the interface the board connects them to.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-DEVICES
+  verificationMethods: *id002
+  verificationCriteria: Device tests per interface (eMMC command set and states, LCD frame, converter frames, inputs).
+  sourceRefs:
+  - CODE-CRATES-DEVICES-SRC-SDRAM-RS
+  - CODE-CRATES-DEVICES-SRC-LCD-PANEL-RS
+  - CODE-CRATES-DEVICES-SRC-STORE-RS
+  - CODE-CRATES-SIM-CORE-SRC-SD-RS
+  - CODE-CRATES-SIM-CORE-SRC-SERIAL-FLASH-RS
+- id: REQ-SIM-020
+  title: Bit-identical runs
+  text: The simulator shall produce bit-identical traces, audio output, display frames and memory state for two
+    runs with the same firmware, inputs, configuration and simulator version.
+  status: verified
+  realizes:
+  - CAP-SIM-DETERMINISM
+  category: functional
+  appliesTo:
+  - FU-COSIM
+  - FU-SIM-CORE
+  verificationMethods: *id002
+  verificationCriteria: A CI test runs the same scenario twice (and on two machines) and compares trace and output
+    hashes.
+- id: REQ-SIM-021
+  title: Fixed-order quantum co-simulation
+  text: The simulator shall advance all chips on picosecond global time in quanta in a fixed order.
+  status: verified
+  realizes:
+  - CAP-SIM-DETERMINISM
+  category: functional
+  appliesTo:
+  - FU-COSIM
+  - FU-SIM-CORE
+  verificationMethods: *id001
+  verificationCriteria: Inspection of the co-simulation loop; tests that change host thread counts give identical
+    results.
+  sourceRefs:
+  - CODE-CRATES-SIM-CORE-SRC-CLOCK-RS
+  - CODE-CRATES-SIM-CORE-SRC-SCHED-RS
+  - CODE-CRATES-SIM-CORE-SRC-LIB-RS
+- id: REQ-SIM-022
+  title: No host nondeterminism
+  text: The simulator shall not let wall-clock time, host thread scheduling or hash iteration order influence simulated
+    behaviour.
+  status: verified
+  realizes:
+  - CAP-SIM-DETERMINISM
+  category: functional
+  appliesTo:
+  - FU-COSIM
+  - FU-SIM-CORE
+  - FU-CLI
+  - FU-USBIP
+  - FU-GDB
+  verificationMethods: *id001
+  verificationCriteria: Inspection for wall-clock and unordered-map use in simulation paths; the bit-identical run
+    test passes with a loaded host.
+- id: REQ-SIM-023
+  title: External inputs on simulated time
+  text: When the simulator receives an external input from the developer PC, the simulator shall apply the input
+    at a recorded simulated time so that a run can be replayed.
+  status: verified
+  realizes:
+  - CAP-SIM-DETERMINISM
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-USBIP
+  - FU-GDB
+  - FLOW-USB-ATTACH
+  verificationMethods: *id002
+  verificationCriteria: A run with live USB/IP and scripted inputs is replayed from its input log and gives identical
+    traces.
+  notes: 'USB/IP inputs: ADR-SIM-USBIP-REPLAY (input log with simulated time, socket-free replay).'
+- id: REQ-SIM-024
+  title: Crash-safe checkpoints
+  text: When a checkpoint is due, the simulator shall write the whole board state and the USB/IP session to the checkpoint file and keep the previous checkpoint until the new one is complete.
+  status: verified
+  realizes:
+  - CAP-SIM-DETERMINISM
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - SM-SIM-CHECKPOINT
+  - FLOW-CHECKPOINT-RESUME
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: Checkpoint tests (due by time, request file and signal; atomic write keeps FILE.prev) and the Quint check of SM-SIM-CHECKPOINT.
+- id: REQ-SIM-025
+  title: Checkpoints at a quiet USB point
+  text: While a USB transfer is in flight, the simulator shall defer a due checkpoint.
+  status: verified
+  realizes:
+  - CAP-SIM-DETERMINISM
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-USBIP
+  - SM-SIM-CHECKPOINT
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: The exporter gives no state while not quiescent (usbip checkpoint tests); the invariant INV-CKPT-QUIET-POINT of SM-SIM-CHECKPOINT.
+- id: REQ-SIM-026
+  title: Resume from a checkpoint
+  text: When the user resumes a run from a checkpoint, the simulator shall continue the run from the checkpoint's simulated time with the saved chip states and USB/IP session.
+  status: verified
+  realizes:
+  - CAP-SIM-DETERMINISM
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-USBIP
+  - SM-SIM-RUN
+  - SM-SIM-USBIP
+  - FLOW-CHECKPOINT-RESUME
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: A run resumed from a checkpoint gives the same outputs from that time on as the run that saved it; the USB/IP checkpoint test continues a session after a restore.
+- id: REQ-SIM-027
+  title: Hold time for the USB/IP client
+  text: While a resumed run waits for its USB/IP client, the simulator shall hold simulated time.
+  status: verified
+  realizes:
+  - CAP-SIM-DETERMINISM
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-USBIP
+  - SM-SIM-RUN
+  - SM-SIM-USBIP
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: The USB/IP checkpoint test resumes a session and checks simulated time stands until the client imports; the invariant INV-USBIP-HOLD-UNTIL-IMPORT.
+- id: REQ-SIM-030
+  title: Load user firmware
+  text: When the user supplies firmware images, the simulator shall place them on the simulated boot media and start
+    the board from reset.
+  status: verified
+  realizes:
+  - CAP-SIM-USER-FIRMWARE
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-BOARD
+  - FU-DEVICES
+  - FLOW-RUN-USER-FIRMWARE
+  verificationMethods: *id002
+  verificationCriteria: Tests load own synthetic packages and ELF/raw images per chip and reach the first instruction
+    of each image.
+- id: REQ-SIM-031
+  title: Real boot path
+  text: The simulator shall boot every chip through the reset, boot-ROM and boot-media path that the hardware uses,
+    without hooks specific to any firmware image.
+  status: verified
+  realizes:
+  - CAP-SIM-USER-FIRMWARE
+  category: functional
+  appliesTo:
+  - FU-BOARD
+  - FU-LPC43XX
+  - FU-LPC40XX
+  - FU-ADSP2146X
+  verificationMethods: *id003
+  verificationCriteria: 'Inspection: no code path depends on a firmware image''s identity, symbols or addresses.'
+- id: REQ-SIM-032
+  title: No vendor files needed
+  text: The simulator shall build, test and run without any vendor file in the repository or the build.
+  status: verified
+  realizes:
+  - CAP-SIM-USER-FIRMWARE
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-BOARD
+  verificationMethods: *id001
+  verificationCriteria: A clean checkout builds and passes cargo test with no firmware present; the provenance scan
+    is clean.
+- id: REQ-SIM-033
+  title: Power cut
+  text: When the user injects a power cut, the simulator shall end the run and keep the eMMC blocks whose writes completed.
+  status: implemented
+  realizes:
+  - CAP-SIM-USER-FIRMWARE
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-DEVICES
+  - SM-SIM-RUN
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: Script tests with powercut and emmc cut-after-writes check the saved eMMC holds exactly the completed blocks; the invariant INV-RUN-ENDS-WITH-OUTPUTS.
+- id: REQ-SIM-034
+  title: Stop on request
+  text: When the user requests a stop, the simulator shall end the run before simulated time advances further and write the run's outputs.
+  status: implemented
+  realizes:
+  - CAP-SIM-USER-FIRMWARE
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - SM-SIM-RUN
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: The terminal test checks a stop ends the run with its outputs; the invariants INV-RUN-STOP-HONOURED and INV-RUN-ENDS-WITH-OUTPUTS.
+- id: REQ-SIM-035
+  title: DSP held in reset
+  text: While a DSP is held in reset, the simulator shall keep the DSP core stopped, its ready line undriven and its SPI output high.
+  status: implemented
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-BOARD
+  - SM-SIM-DSP
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: DSP chip tests hold RESET low and check no instruction runs, the ready pin is released and MISO reads all ones; the invariant INV-DSP-RESET-QUIET.
+- id: REQ-SIM-036
+  title: DSP reset release
+  text: When the host releases a DSP from reset, the simulator shall reset the DSP core and peripherals and start the boot mode its strap pins select.
+  status: implemented
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-BOARD
+  - FU-ADSP2146X
+  - SM-SIM-DSP
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: Boot tests release RESET and check the boot presets of the strapped mode (HWR 24-12..24-16) and the cleared boot capture; the invariant INV-DSP-BOOT-AFTER-RELEASE.
+- id: REQ-SIM-037
+  title: DSP halt outside strict mode
+  text: If a DSP core halts outside strict mode, then the simulator shall hold that DSP, keep the rest of the board running and report the halt when the run ends.
+  status: implemented
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-BOARD
+  - FU-CLI
+  - SM-SIM-DSP
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: A test runs a DSP into a fetch outside memory without strict mode and checks the other chips advance and the run report names the stop; the invariant INV-DSP-PARKED-BOARD-RUNS.
+- id: REQ-SIM-038
+  title: Host core reset request
+  text: When a host core requests a system reset, the simulator shall stop that core and report the request.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-BOARD
+  - FU-LPC43XX
+  - SM-SIM-HOST-CORE
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: Host chip tests write AIRCR.SYSRESETREQ and check the core stops with the reset reason; the invariant INV-CORE-RESET-STOPS.
+  notes: Without a debugger the run then ends (exit code 3); a debugger that lets the core run performs the reset
+    (REQ-SIM-039).
+- id: REQ-SIM-039
+  title: Reset on continue
+  text: While a host core is stopped by its system reset request, when a GDB client lets a stopped core run, the
+    simulator shall reset the host chip and start the M4 core through the boot ROM.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-BOARD
+  - FU-GDB
+  - SM-SIM-HOST-CORE
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: A host chip test writes AIRCR.SYSRESETREQ, resumes the stopped core as the GDB stub does and
+    checks the boot ROM ran and the core is no longer stopped; the transition TR-CORE-RESET-RESUME.
+  notes: UM10503 (RGU) and NXP's answers on reset behaviour, a system reset starts the M4 in the boot ROM. The chip
+    reset is the RGU's CORE_RST; the boot ROM is the HLE of REQ-SIM-014.
+- id: REQ-SIM-040
+  title: Instruction trace
+  text: Where instruction tracing is enabled for a core, the simulator shall record each executed instruction with
+    simulated time, core, program counter, disassembly and changed registers.
+  status: verified
+  realizes:
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-SIM-CORE
+  - FU-ARMV7M
+  - FU-SHARC
+  verificationMethods: *id002
+  verificationCriteria: Trace tests on own programs check every field.
+- id: REQ-SIM-041
+  title: Peripheral trace
+  text: Where peripheral tracing is enabled, the simulator shall record each peripheral register access with simulated
+    time, initiator, address, register name, value and direction.
+  status: verified
+  realizes:
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-SIM-CORE
+  - FU-LPC43XX
+  - FU-LPC40XX
+  - FU-ADSP2146X
+  verificationMethods: *id002
+  verificationCriteria: Trace tests check the record for CPU and DMA initiators.
+- id: REQ-SIM-042
+  title: Signal trace
+  text: Where signal tracing is enabled, the simulator shall record each inter-chip signal with its timestamp, source,
+    destination and value.
+  status: verified
+  realizes:
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-SIM-CORE
+  - FU-COSIM
+  verificationMethods: *id002
+  verificationCriteria: Trace tests check UART, SPI, I2S frame and GPIO records.
+- id: REQ-SIM-043
+  title: GDB stub per core
+  text: The simulator shall provide a GDB remote serial protocol stub for each simulated core with register and
+    memory access, breakpoints, watchpoints, single step and continue.
+  status: verified
+  realizes:
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-GDB
+  verificationMethods: *id002
+  verificationCriteria: Tests drive each stub with a scripted RSP client; manual check with gdb-multiarch for the
+    Arm cores.
+- id: REQ-SIM-044
+  title: Board halts with a core
+  text: While a GDB client holds any core stopped, the simulator shall stop simulated time for the whole board.
+  status: verified
+  realizes:
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-GDB
+  - FU-COSIM
+  - STATE-HALTED
+  verificationMethods: *id002
+  verificationCriteria: A test stops one core and checks no other chip's time advances.
+- id: REQ-SIM-045
+  title: Display capture
+  text: When the user requests a screenshot, the simulator shall write the current LCD panel image as an image file.
+  status: verified
+  realizes:
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-DEVICES
+  - FU-CLI
+  - SM-SIM-RUN
+  verificationMethods: *id002
+  verificationCriteria: A test draws a known frame with own firmware and compares the file.
+  sourceRefs:
+  - CODE-CRATES-DEVICES-SRC-PNG-RS
+  - CODE-CRATES-DEVICES-SRC-LCD-PANEL-RS
+- id: REQ-SIM-046
+  title: Web pause
+  text: While the web page holds the run paused, the simulator shall hold simulated time and apply the page's inputs at the current simulated time.
+  status: verified
+  realizes:
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - SM-SIM-RUN
+  - FLOW-WEB-SESSION
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: The web session test pauses the run, sends inputs and checks simulated time stands; the invariant INV-RUN-PAUSE-HOLDS-TIME.
+- id: REQ-SIM-047
+  title: Lost debugger connection
+  text: When a GDB client's connection is lost, the simulator shall let the core that client held run as after a
+    detach.
+  status: verified
+  realizes:
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-GDB
+  - FU-CLI
+  - SM-SIM-RUN
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: A test resets a GDB connection to the stopped M4 without a detach packet and checks the stub
+    closes, the core runs and the board advances; the transition TR-SIM-RUN-GDB-DROP.
+- id: REQ-SIM-048
+  title: Semihosting calls of host cores
+  text: When a host core makes a semihosting call, the simulator shall perform the SYS_WRITEC, SYS_WRITE0, SYS_WRITE,
+    SYS_EXIT and SYS_EXIT_EXTENDED operations that the Arm Semihosting specification defines, return -1 for every
+    other operation and continue the core after the call.
+  status: implemented
+  realizes:
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-BOARD
+  - FU-CLI
+  - SM-SIM-HOST-CORE
+  verificationMethods:
+  - test
+  verificationCriteria: Board tests run a host program that writes text and exits through semihosting and check the
+    output bytes and the exit code; a BKPT other than 0xAB is not treated as a semihosting call.
+  notes: Output goes to the run's terminal output; SYS_EXIT with ADP_Stopped_ApplicationExit ends the run with the
+    given code (0 for SYS_EXIT), any other reason with code 1. Used by bare-metal test programs (SDK templates).
+- id: REQ-SIM-050
+  title: Frame-level audio signals
+  text: The simulator shall carry audio between chips and converters as timestamped frame-level signals, one I2S
+    or TDM frame per signal.
+  status: verified
+  realizes:
+  - CAP-SIM-AUDIO
+  category: functional
+  appliesTo:
+  - FU-SIM-CORE
+  - FU-ADSP2146X
+  - FU-LPC43XX
+  - FU-DEVICES
+  verificationMethods: *id001
+  verificationCriteria: Inspection of the signal type; tests check slot order and timing of SPORT and I2S frames.
+  sourceRefs:
+  - CODE-CRATES-SIM-CORE-SRC-SIGNAL-RS
+- id: REQ-SIM-051
+  title: Audio input from files
+  text: When the user attaches a WAV file to an input, the simulator shall feed its samples to that input's converter
+    at the sample rate the board's clocks produce.
+  status: verified
+  realizes:
+  - CAP-SIM-AUDIO
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-DEVICES
+  - FLOW-AUDIO-FILES
+  verificationMethods: *id002
+  verificationCriteria: A test plays a known WAV into an input and checks the samples the DSP receives.
+- id: REQ-SIM-052
+  title: Audio output to files
+  text: When the simulated board drives an output, the simulator shall write the output samples to a WAV file per
+    output at the simulated sample rate.
+  status: verified
+  realizes:
+  - CAP-SIM-AUDIO
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-DEVICES
+  - FLOW-AUDIO-FILES
+  verificationMethods: *id002
+  verificationCriteria: Own DSP pass-through firmware gives an output WAV identical to the input.
+- id: REQ-SIM-053
+  title: Live audio
+  text: Where a live audio backend is configured, the simulator shall exchange samples with JACK or PipeWire and
+    report every underrun and overrun.
+  status: approved
+  realizes:
+  - CAP-SIM-AUDIO
+  category: functional
+  appliesTo:
+  - FU-CLI
+  verificationMethods: *id002
+  verificationCriteria: Demonstration with a live backend; tests with a fake backend check the underrun report.
+- id: REQ-SIM-060
+  title: USB/IP device
+  text: The simulator shall expose the simulated USB device port to the developer PC through a USB/IP server, so
+    that the PC's own drivers enumerate and use the device.
+  status: verified
+  realizes:
+  - CAP-SIM-USB
+  category: functional
+  appliesTo:
+  - FU-USBIP
+  - FU-LPC43XX
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: Tests with the built-in client; demonstration with Linux usbip attach.
+  notes: 'First phase done: USB/IP server and client, in-process test host, LPC43xx USB0/USB1 device controller;
+    Linux kernel attach passed. Traces: ADR-SIM-USB-PCAP-TRACE.'
+- id: REQ-SIM-061
+  title: USB device controller
+  text: The simulator shall model the LPC43xx USB device controllers (queue heads, transfer descriptors, priming,
+    NAK, bus reset, speeds) as UM10503 describes.
+  status: verified
+  realizes:
+  - CAP-SIM-USB
+  category: functional
+  appliesTo:
+  - FU-LPC43XX
+  verificationMethods: *id002
+  verificationCriteria: Controller tests derived from UM10503 chapter on USB0/USB1 with own test firmware.
+  sourceRefs:
+  - CODE-CRATES-SIM-CORE-SRC-USB-RS
+  notes: 'First phase done: USB/IP server and client, in-process test host, LPC43xx USB0/USB1 device controller;
+    Linux kernel attach passed. Traces: ADR-SIM-USB-PCAP-TRACE.'
+- id: REQ-SIM-062
+  title: In-process USB test host
+  text: The simulator shall provide an in-process USB test host that enumerates the simulated device and performs
+    control, bulk, interrupt and isochronous transfers without a PC.
+  status: verified
+  realizes:
+  - CAP-SIM-USB
+  category: functional
+  appliesTo:
+  - FU-USBIP
+  verificationMethods: *id002
+  verificationCriteria: Enumeration and transfer tests in CI.
+  notes: 'First phase done: USB/IP server and client, in-process test host, LPC43xx USB0/USB1 device controller;
+    Linux kernel attach passed. Traces: ADR-SIM-USB-PCAP-TRACE.'
+- id: REQ-SIM-063
+  title: No transfers before enumeration
+  text: While the simulated USB device awaits enumeration, the simulator shall answer every USB/IP transfer request with a shutdown error.
+  status: implemented
+  realizes:
+  - CAP-SIM-USB
+  category: functional
+  appliesTo:
+  - FU-USBIP
+  - SM-SIM-USBIP
+  - FLOW-USB-ATTACH
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: USB/IP server tests submit during enumeration and after a port reset and check ESHUTDOWN; the invariant INV-USBIP-READY-EXPORTED.
+- id: REQ-SIM-064
+  title: One USB/IP client
+  text: While a USB/IP client is attached, the simulator shall refuse every other import of the device.
+  status: verified
+  realizes:
+  - CAP-SIM-USB
+  category: functional
+  appliesTo:
+  - FU-USBIP
+  - SM-SIM-USBIP
+  - FLOW-USB-ATTACH
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: A USB/IP server test imports twice and checks the second import is refused; the invariant INV-USBIP-ATTACH-EXPORTED.
+- id: REQ-SIM-065
+  title: Device lost
+  text: When the simulated USB device disconnects, the simulator shall close the USB/IP client's connection and withdraw the export until the device is enumerated again.
+  status: implemented
+  realizes:
+  - CAP-SIM-USB
+  category: functional
+  appliesTo:
+  - FU-USBIP
+  - SM-SIM-USBIP
+  - FLOW-USB-ATTACH
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: A USB/IP server test unplugs the device during a session and checks the connection closes, the device list is empty and the device is exported again after re-enumeration; the invariant INV-USBIP-INFLIGHT-ATTACHED.
+- id: REQ-SIM-066
+  title: Client port reset
+  text: When a USB/IP client resets the port, the simulator shall end that client's USB transfers in flight with
+    the ESHUTDOWN status before it enumerates the device again.
+  status: verified
+  realizes:
+  - CAP-SIM-USB
+  category: functional
+  appliesTo:
+  - FU-USBIP
+  - SM-SIM-USBIP
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: A USB/IP server test leaves a bulk IN pending, resets the port and checks the IN is answered
+    with -ESHUTDOWN and is no longer in flight; the invariant INV-USBIP-INFLIGHT-READY.
+  notes: EHCI 1.0 §2.3.9 disables a port while it resets; USB 2.0 §7.1.7.5 returns the device to its Default state;
+    a transfer to a port that is not enabled ends with -ESHUTDOWN (Linux USB error codes).
+- id: REQ-SIM-070
+  title: Sources with a named origin only
+  text: The simulator shall contain only behaviour derived from public documentation, the open-helixlt specifications, and facts learnt from the maker's firmware, package or program that name that origin.
+  status: approved
+  realizes:
+  - CAP-SIM-PROVENANCE
+  category: constraint
+  appliesTo:
+  - FU-SIM-CORE
+  - FU-ARMV7M
+  - FU-SHARC
+  - FU-ADSP2146X
+  - FU-LPC43XX
+  - FU-LPC40XX
+  - FU-DEVICES
+  - FU-BOARD
+  - FU-USBIP
+  - FU-CLI
+  - FU-TOOLS
+  - FU-SIM-POLICY
+  verificationMethods: *id003
+  verificationCriteria: Review of each change against CONTRIBUTING.md; the provenance scan (vendor names, vendor
+    strings, vendor file names and vendor code addresses) is clean on every pass.
+  notes: 'On 28 December 2026 the owner allowed facts learnt from the maker''s firmware, package or program where the text names that origin
+    (docs/publication-blockers.md). AI approved: claude-opus-5-6 2026-12-28'
+- id: REQ-SIM-071
+  title: Source citation
+  text: The simulator shall cite the source document and section at each modelled behaviour.
+  status: verified
+  realizes:
+  - CAP-SIM-PROVENANCE
+  category: constraint
+  appliesTo:
+  - FU-ARMV7M
+  - FU-SHARC
+  - FU-ADSP2146X
+  - FU-LPC43XX
+  - FU-LPC40XX
+  - FU-DEVICES
+  - FU-BOARD
+  - FU-SIM-POLICY
+  verificationMethods: *id003
+  verificationCriteria: 'Inspection: every register, instruction group and wiring entry has a citation comment.'
+- id: REQ-SIM-072
+  title: No vendor content
+  text: The simulator shall not contain vendor firmware, vendor strings, vendor symbol or file names, vendor code
+    or data addresses, or test data derived from vendor images.
+  status: verified
+  realizes:
+  - CAP-SIM-PROVENANCE
+  category: constraint
+  appliesTo:
+  - FU-SIM-CORE
+  - FU-ARMV7M
+  - FU-SHARC
+  - FU-ADSP2146X
+  - FU-LPC43XX
+  - FU-LPC40XX
+  - FU-DEVICES
+  - FU-BOARD
+  - FU-USBIP
+  - FU-CLI
+  - FU-TOOLS
+  - FU-SIM-POLICY
+  verificationMethods: *id003
+  verificationCriteria: The provenance scan is clean before each push; a hit blocks the push until the owner fixes
+    it.
+- id: REQ-SIM-073
+  title: Vendor-firmware checks kept private
+  text: The simulator shall keep every check that runs vendor firmware in a private harness outside the repository.
+  status: verified
+  realizes:
+  - CAP-SIM-PROVENANCE
+  category: constraint
+  appliesTo:
+  - FU-CLI
+  - FU-BOARD
+  - FU-SIM-POLICY
+  verificationMethods: *id003
+  verificationCriteria: 'Inspection: tests use only manual examples, synthetic programs and own code; vendor runs
+    live in the private harness.'
+- id: REQ-SIM-080
+  title: Run coverage report
+  text: When a run ends, the simulator shall report the instructions, registers and modes the firmware used and
+    every use of unmodelled or unverified behaviour.
+  status: verified
+  realizes:
+  - CAP-SIM-CONFIDENCE
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-SIM-CORE
+  - FLOW-BOARD-STEP
+  verificationMethods: *id002
+  verificationCriteria: A test run of own firmware produces a coverage report listing a deliberately unmodelled
+    access.
+- id: REQ-SIM-081
+  title: Comparison with real-unit captures
+  text: Where a real-unit capture exists for a scenario, the simulator shall compare its outputs with the capture
+    and report every difference beyond the stated timing bounds.
+  status: approved
+  realizes:
+  - CAP-SIM-CONFIDENCE
+  category: functional
+  appliesTo:
+  - FU-CLI
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: Captures of signals, audio and USB traffic from a unit are compared per scenario; differences
+    are analysed and fixed or documented.
+  notes: 'Version rule: the specs and the emulation target the maker''s firmware 3.80.0, and a unit may run another version. The version is read first, and a capture is labelled with it; one of another version never confirms or contradicts 3.80 behaviour, and is never a requirement source; only version-independent facts (USB and other standard rules,
+    and hardware measured with our own test firmware) count as evidence.'
+- id: REQ-SIM-082
+  title: Confidence target
+  text: The simulator shall reach the target that at least 999 of 1000 firmware runs that pass in the simulator
+    also pass on a real unit.
+  status: approved
+  realizes:
+  - CAP-SIM-CONFIDENCE
+  category: performance
+  appliesTo:
+  - FU-BOARD
+  - FU-COSIM
+  verificationMethods:
+  - analysis
+  - test
+  verificationCriteria: Analysis of a tracked campaign of firmware runs on the simulator and on a unit, plus zero
+    unmodelled accesses in each release scenario; each discrepancy is root-caused into a test.
+  notes: 'The owner''s goal: firmware is validated here before it touches a unit. Unit runs count only for firmware
+    we build ourselves, or under the version rule of REQ-SIM-081.'
+- id: REQ-SIM-100
+  title: 'SHARC+ data caches'
+  text: 'When a SHARC+ core accesses data in external memory, the simulator shall serve the access through the enabled DM or PM cache with the geometry, LRU replacement, way locking, line states and cross-check that the SHARC+ Core Programming Reference defines, and charge its hit, miss, write-back or through-access time.'
+  status: implemented
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-SHARC
+  verificationMethods: [test]
+  verificationCriteria: 'Unit tests of the cache (geometry, fills, LRU write-back, locking, line states) and core tests of DM and PM cache hits, misses and cross-check hits.'
+- id: REQ-SIM-101
+  title: 'SHARC+ cache commands'
+  text: 'When a SHARC+ core writes the cache configuration register, the simulator shall enable, resize, lock, invalidate or write back and invalidate the selected caches and charge the invalidation and write-back time.'
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-SHARC
+  verificationMethods: [test]
+  verificationCriteria: 'Core test of an I-cache invalidation (cost and effect) and unit tests of write-back invalidation.'
+- id: REQ-SIM-102
+  title: 'SHARC+ code outside L1'
+  text: 'When a SHARC+ core fetches an instruction from external memory, the simulator shall fetch it through the ISA or VISA view of that memory, through the instruction cache while it is enabled, and charge the line fill or uncached access time.'
+  status: implemented
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-SHARC
+  - SM-SIM-SHARC-CACHE-LINE
+  verificationMethods: [test]
+  verificationCriteria: 'Core tests of uncached and cached L2 fetches and of stale cached code, and a sharc-cc program with functions in L2 and L3.'
+- id: REQ-SIM-103
+  title: 'SHARC+ byte-space special accesses'
+  text: 'When a SHARC+ core makes a special byte-space access, the simulator shall access the location and update the index register as the SHARC+ Core Programming Reference tables 6-2 and 6-3 define.'
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-SHARC
+  verificationMethods: [test]
+  verificationCriteria: 'Core tests of a 40-bit PX load at a byte address and of bit-reversed byte and normal-word loads.'
+- id: REQ-SIM-104
+  title: 'SHARC+ L2 and L3 memory map and DDR3 timing'
+  text: 'When a SHARC+ core accesses data in external memory, the simulator shall map the byte, normal-word, ISA and VISA addresses that the data sheet lists to one storage, and time each DMC access from the DDR3 controller registers, the open row of each bank and the refresh interval.'
+  status: implemented
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-SHARC
+  - SM-SIM-DMC-BANK
+  verificationMethods: [test]
+  verificationCriteria: 'Unit tests of the address views, the DMC register fields, row and refresh timing, and core tests of DMC reads; a sharc-cc program initialises the DMC and uses L3 data.'
+- id: REQ-SIM-105
+  title: 'SHARC+ system event controller'
+  text: 'When a system event source asserts its SEC input, the simulator shall latch it pending and forward the highest-priority eligible pending source to the SHARC+ core as SECI with the acknowledge and end handshake that the hardware reference defines.'
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-SHARC
+  verificationMethods: [test]
+  verificationCriteria: 'Unit tests of the SEC flow, nesting by priority and source errors, and a sharc-cc interrupt-driven program on the SEC.'
+- id: REQ-SIM-106
+  title: 'SHARC+ illegal address space interrupt'
+  text: 'When a SHARC+ core executes an access its manual makes illegal in that address space, the simulator shall raise the illegal address space interrupt.'
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-SHARC
+  verificationMethods: [test]
+  verificationCriteria: 'Core tests of a byte access in word space and of B2W in long-word and normal-word space.'
+- id: REQ-SIM-107
+  title: 'Unpublished access times marked'
+  text: 'Where an access time lacks a published figure, the simulator shall use the manual figure or an estimate marked in one configuration place, and list the estimate as an open question.'
+  status: implemented
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: constraint
+  appliesTo:
+  - FU-SHARC
+  verificationMethods: [inspection]
+  verificationCriteria: 'Inspection: every estimate is a MemTiming field marked ESTIMATE and listed in docs/open-questions.md.'
+- id: REQ-SIM-108
+  title: 'SHARC+ PM-bus instruction-fetch conflict'
+  text: 'When a SHARC+ core makes a PM-bus data access from internal code, the simulator shall look up the instruction five fetches later on the fetched path in the 32-entry instruction-conflict cache, and on a miss charge one stall cycle and load that instruction into the cache.'
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-SHARC
+  verificationMethods: [test]
+  verificationCriteria: 'Core tests (PRM rev 1.5 pp. 4-48..4-50, table 4-19): a PM read in straight-line code stalls once and caches n+5, not n+2; in a counter loop n+5 follows the loop back (miss, hit, then a miss in the last pass). The ADSP-2146x n+2 tests and snapshot golden stay unchanged.'
+- id: REQ-SIM-109
+  title: 'SHARC+ transfer of a fresh two-cycle result'
+  text: 'When a SHARC+ core moves a fresh two-cycle result out of its processing element, the simulator shall charge one stall cycle.'
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-SHARC
+  verificationMethods: [test]
+  verificationCriteria: 'Core test (PRM rev 1.5 table 4-43 row 1): after a float add, R to R costs one cycle; R to S, the R/S swap and R to USTAT1 cost two.'
+- id: REQ-SIM-110
+  title: Pins the software drives
+  text: When a run is given a list of allowed pins, the simulator shall report every pin that the software of a chip
+    drives at any time and that is not listed, is listed as a guess or as driven by the board, or is driven by the board too, and end the run
+    with an error; where asked, it shall also report each write of the host that drives or reconfigures a pin of unknown role, a SPIFI pin or
+    GPIO0[11], with its initiator, instruction address and time.
+  status: verified
+  realizes:
+  - CAP-SIM-CONFIDENCE
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-SIM-CORE
+  - FU-BOARD
+  verificationMethods: [test]
+  verificationCriteria: Tests of the list, of the directions of the host's pin functions, of the DSP pin that a serial
+    port drives through the reset values of the routing registers, of a panel pin and of a wire that two chips drive.
+    A chip without a driven pin is an error, unless the list allows it none. For single writes, each of the three kinds,
+    from both cores and the DMA, and a run without such a write that reports none.
+  notes: 'The part on single writes is of 2026-12-27 and not yet approved.'
+- id: REQ-SIM-111
+  title: No directory of the building computer in a program
+  text: The simulator shall provide a release build whose programs hold no name of the home directory, of cargo's
+    directory or of the folder of the checkouts.
+  status: verified
+  realizes:
+  - CAP-SIM-PROVENANCE
+  category: constraint
+  appliesTo:
+  - FU-CLI
+  - FU-TOOLS
+  verificationMethods: [test]
+  verificationCriteria: scripts/release.sh searches every program that it built for the three directories, and fails
+    when one is found or when it built none; the CI runs it.
+- id: REQ-SIM-112
+  title: What a wrong assumption about a converter does
+  text: When the board declares the clock form of a converter, the simulator shall shift or break the words in
+    both directions as a serial port with other settings reads them, and say in the log what does not fit.
+  status: verified
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-ADSP2146X
+  - FLOW-BOARD-STEP
+  verificationMethods: [test]
+  verificationCriteria: Tests with a converter that numbers its bits, each setting once as the serial port expects it
+    and once otherwise, for receiving and for sending.
+- id: REQ-SIM-113
+  title: A run names its host image
+  text: When a run starts, the simulator shall print the SHA-256 of the host image that it starts, or that it does not
+    know it.
+  status: verified
+  realizes:
+  - CAP-SIM-USER-FIRMWARE
+  category: functional
+  appliesTo:
+  - FU-CLI
+  verificationMethods: [test]
+  verificationCriteria: Tests with an image in host copy 0, one given as a file, and a board without firmware; and that a run
+    whose loader model chooses the image has the same line for the same card, and none with a hash if nothing starts.
+  notes: Evidence for an update service must not rest on what somebody says of the image that ran.
+- id: REQ-SIM-117
+  title: Starts after a reset of the host chip
+  text: When the host chip is reset in a run that asks for restarts, by its watchdog, by its software, by a line of the script or by a
+    power cycle, the simulator shall reset the blocks that the manual names for that reset, start a host image again through the
+    model of the resident loader, and report the cause, the watchdog's flag and the image. Where the manual or the
+    specification leaves the behaviour open, the user shall choose it.
+  status: implemented
+  realizes:
+  - CAP-SIM-CONFIDENCE
+  category: functional
+  appliesTo:
+  - FU-CLI
+  - FU-BOARD
+  verificationMethods: [test]
+  verificationCriteria: 'Test images that count their starts: watchdog time-out and wrong feed, CORE_RST and PERIPH_RST of the RGU,
+    SYSRESETREQ, reset pin, power cycle, also with a hung core, a fault, a lockup, masked interrupts and an access to a block without a
+    clock; each loss and each rule of a reset; what RAM holds at power-on; the loader''s first copy, checks, fallback, a copy that
+    the card cannot read, and what it leaves behind: clocks, registers, interrupts of both cores, a running watchdog. A run resumed from a snapshot with other choices is refused. The open points are in
+    docs/open-questions.md (lpc43xx, board).'
+  notes: 'The text is of 2026-12-27, wider than the first one, and not yet approved.'
+- id: REQ-SIM-118
+  title: Faults on demand
+  text: When a run is given a fault of the eMMC (at a sector, at the N-th access or at a command, in a bus mode, or busy without end), of a
+    host core or of the USB port, the simulator shall show it at the place where the hardware shows it, for the given number of times,
+    report when it strikes, and at the end of the run name each fault that did not strike, or less often than asked, and count them.
+  status: implemented
+  realizes:
+  - CAP-SIM-FIDELITY
+  category: functional
+  appliesTo:
+  - FU-DEVICES
+  - FU-LPC43XX
+  - FU-BOARD
+  - FU-USBIP
+  - FU-CLI
+  verificationMethods: [test]
+  verificationCriteria: 'Device tests of a damaged block of a read and of a write, a block that never comes, a refused program (told by the next
+    answer only, JESD84-A43 p. 61), a lost answer and a long busy time. Controller tests (UM10503 rev 1.7 p. 568): a
+    refused block does not end a write, and the error of a read block shows after its last word. The syntax of the
+    script lines. The scenarios drive-errors and drive-sizes of the firmware fail with a driver that ignores the
+    errors of the last block. Tests of a fault at the N-th access and at a command, of a written block whose error hides that
+    it was stored or lost, of a card that stays busy over a chip reset until its power is cut, of bus modes that carry no data, of
+    hang, fault and lockup of either core, and of the USB port events with and without a device, also with --usbip. For the account
+    at the end: faults that strike, strike too seldom, never strike or are not reached, and a run without faults that prints nothing.'
+  notes: 'AI approved: claude-opus-5-6 2026-12-25, for the first text on the faults of one sector. The text of 2026-12-27 is
+    not yet approved.'
+- id: REQ-SIM-090
+  title: Assembler and disassembler
+  text: The simulator shall provide a SHARC disassembler and an assembler that accept the syntax of the Programming
+    Reference examples.
+  status: verified
+  realizes:
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-TOOLS
+  - FU-SHARC
+  verificationMethods: *id002
+  verificationCriteria: 'Round-trip tests: assemble every manual example, disassemble, reassemble to the same words.'

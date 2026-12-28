@@ -1,0 +1,618 @@
+schemaVersion: 3
+decisions:
+- id: ADR-SIM-MODEL-TIER
+  title: The simulator's engineering model is held to the product life-cycle tier
+  status: accepted
+  date: '2026-11-27'
+  context: 'Owner decision: every open-source repository''s engineering model is held to the product life-cycle
+    tier, like open-dso-core, so that every requirement is approved, traced to code and tests, and every gap is
+    visible. The models compose each other, and a product-tier model refuses a dependency below its tier.'
+  decision: 'The model declares its life-cycle tier in engmod.yml and requirement links are strict: every requirement
+    realizes a capability of this model, is linked from code and tests (TRLC-LINKS), and is approved; a gap that
+    cannot be closed yet is a POA&M item with its reason. The security bundle commits the model to control, risk
+    and trust-boundary records for its external interfaces.
+
+
+    Tier: Product
+
+
+    Bundles: Foundation, Security
+
+
+    AI decides: yes
+
+    AI decides risk: RISK-SIM-AI-DECIDES
+
+    '
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-13'
+    statement: 'ADR-SIM-MODEL-TIER, with its lines AI decides: yes and AI decides risk: RISK-SIM-AI-DECIDES, is accepted
+      by the owner on 2026-12-13.'
+    independence: other-person
+  consequences:
+  - Missing TRLC-LINKS markers and unlinked requirements are errors.
+  - Requirements for features not built yet carry POA&M deferrals naming the milestone.
+  - All four models move together, since each composes the others' publications.
+  - 'The AI decides option of engineering-model-go (v0.18.0 and later) is on while RISK-SIM-AI-DECIDES stays accepted
+    by the owner: an AI agent may accept a decision (acceptedBy role ai-decides, independence same-model) and
+    approve a requirement (a notes line AI approved: <agent> <YYYY-MM-DD>); each such record is an
+    acceptance.ai_decided warning the owner audits. Risks, threat scenarios, tier and information-class decisions
+    and this decision stay accepted by a person. AI decides: no, with the owner accepting this decision again,
+    turns the option off.'
+- id: ADR-SIM-RUST
+  title: Rust instead of C or Python
+  status: accepted
+  date: '2026-11-26'
+  context: The first prototypes were a Python host simulator on Unicorn and a C SHARC decoder. Python is too slow
+    for five cores at cycle-approximate fidelity (two 450 MHz DSPs, a 204 MHz host); C gives speed but no memory
+    safety, no shared package manager and weak test tooling for a many-crate, many-author workspace.
+  decision: The simulator is a Rust stable cargo workspace, one crate per chip area, with cargo test, clippy -D
+    warnings and fmt at every commit; no unsafe outside marked hot paths. The ADI-manual-derived C SHARC code is
+    ported, not linked.
+  consequences:
+  - Native speed with bounds and overflow checks in tests; release builds use thin LTO.
+  - The SHARC instruction tables can be shared with the open-sharc-toolchain (sharc-isa), also Rust.
+  - Contributors need a Rust toolchain; Python remains only in scripts.
+- id: ADR-SIM-OWN-CPU-INTERPRETERS
+  title: Own CPU interpreters instead of Unicorn
+  status: accepted
+  date: '2026-11-26'
+  context: 'The Python prototype ran the Cortex-M cores on Unicorn 2.1 and needed workarounds for every architectural
+    gap: Unicorn does not vector exceptions (SVC and exception return arrive as interrupt hooks; the whole exception
+    model had to be rebuilt outside it); emu_stop() inside an MMIO callback restarts the instruction, so accesses
+    had to be replayed from a table to avoid double FIFO pops and writes; a pending exception was not taken right
+    after CPSIE or MSR BASEPRI, which looked like a firmware deadlock; SEV is a NOP, so the inter-core event had
+    to be hooked. Unicorn is GPL-2.0, incompatible with this simulator''s licence (MIT then, GPL-3.0-or-later since ADR-SIM-LICENCE-GPL),
+    and has no SHARC at all.'
+  decision: The simulator implements its own interpreters - armv7m for Cortex-M4F and Cortex-M0, sharc for the ADSP-2146x
+    core - directly from the architecture manuals' pseudocode, with the exception model, event register and memory
+    accesses inside the core model.
+  consequences:
+  - Exception vectoring, pending-exception timing, SEV/WFE and single-shot MMIO are correct by construction (REQ-SIM-004
+    to REQ-SIM-007).
+  - The simulator links nothing GPL-2.0-only (ADR-SIM-LICENCE-GPL).
+  - We own instruction-set correctness; it is verified by manual-derived conformance tests and differential testing
+    (ADR-SIM-UNICORN-ORACLE).
+- id: ADR-SIM-UNICORN-ORACLE
+  title: Unicorn only as a dev-time differential oracle
+  status: accepted
+  date: '2026-11-26'
+  context: An independent emulator is valuable for finding instruction-semantics bugs in our own Arm interpreter
+    on random instruction streams, where Unicorn's gaps (exceptions, MMIO, events) do not matter. Its GPL-2.0 licence
+    and gaps rule it out as a component.
+  decision: Unicorn (or another independent emulator) is used only as a development-time oracle, run outside the
+    build and outside the shipped crates, comparing register and memory state after random user-mode instruction
+    sequences without exceptions or peripheral access.
+  consequences:
+  - No GPL code in any crate or its dependency tree; the oracle harness is optional and not needed to build.
+  - Differences are triaged against the manual, which remains the authority; the oracle can be wrong.
+- id: ADR-SIM-PICOSECOND-QUANTUM
+  title: Picosecond global time and quantum co-simulation
+  status: accepted
+  date: '2026-11-26'
+  context: Five cores and many peripherals run from unrelated clocks (host 204 MHz, SHARC CCLK per PMCTL, panel
+    per its PLL, audio and USB clocks). Integer nanoseconds cannot represent these periods exactly; lock-step per-cycle
+    simulation is too slow; free-running threads are not reproducible.
+  decision: Global time is u64 picoseconds; each chip clock converts cycles to and from ps exactly. The board advances
+    all chips in quanta (default 1 us, shortened near a pending cross-chip event) in a fixed order. Chips exchange
+    only timestamped sim-core signals; synchronous exchanges (SPI full duplex, I2C ACK) call the peer directly through
+    the board, which is never more than one quantum behind. Timing is cycle-approximate - per-instruction cycle
+    counts from the TRMs - with every unmodelled effect and its bound stated in the crate documentation.
+  consequences:
+  - Runs are bit-reproducible (REQ-SIM-020, REQ-SIM-021) and cross-chip latency is bounded by one quantum (REQ-SIM-013).
+  - A shorter quantum trades speed for closer cross-chip timing; the quantum is a configuration value that is part
+    of a run's identity.
+  - 2^64 ps is about 213 days of simulated time.
+- id: ADR-SIM-HLE-BOOT-ROMS
+  title: High-level emulation of non-public boot ROMs
+  status: accepted
+  date: '2026-11-26'
+  context: The LPC4350 boot ROM and the panel MCU's IAP/ISP ROM are not public; their code may not be copied into
+    the repository, and requiring the user to dump them from a unit would block most users. Their behaviour (boot
+    sources, image headers, ISP protocol, IAP calls) is documented in the user manuals.
+  decision: The simulator reproduces documented ROM behaviour in Rust (high-level emulation) - boot source selection
+    and loading, the ROM API entry points the manuals list, ISP commands - each routine citing its manual section.
+    The SHARC boot follows the public loader manual and boot kernel format.
+  consequences:
+  - No ROM image is needed or shipped (REQ-SIM-014, REQ-SIM-032).
+  - Undocumented ROM side effects (registers left set, timing) are open questions and are reported as unmodelled
+    where firmware depends on them.
+- id: ADR-SIM-FRAME-AUDIO
+  title: Frame-level audio signals
+  status: accepted
+  date: '2026-11-26'
+  context: Audio runs over SPORT/TDM and I2S at 48 kHz with up to 8 slots and 32-bit words; modelling each bit-clock
+    edge as an event would dominate run time, while firmware observes only words, frame syncs and DMA completion.
+  decision: An audio interface exchanges one timestamped signal per frame (all slots of one frame-sync period).
+    Receivers expose word arrival and status at the times the programmed clocks give; the bit level is not modelled.
+  consequences:
+  - Audio costs one event per frame per link (REQ-SIM-050).
+  - Bit-level effects (bit slips, mid-frame clock changes, frame-sync polarity glitches) are out of scope and listed
+    as unmodelled; frame timing stays within one bit clock.
+- id: ADR-SIM-PROVENANCE-SPLIT
+  title: The maker's firmware and what is learnt from it
+  status: accepted
+  date: '2026-11-26'
+  context: The real workload is the vendor's firmware, which is the best test of fidelity, but its code, data, strings, symbol names and addresses may not enter a public repository.
+  decision: 'The repository models hardware and runs whatever firmware the user supplies. Until December 2026 the rule was
+    that nothing seen only in the maker''s firmware is modelled before a public source or a measurement confirms it; it
+    was not always kept. The owner decided on 28 December 2026, in conversation, that facts learnt from the maker''s
+    firmware may stand here where the text names that origin. Checks that run the maker''s firmware are not in this
+    repository, so others cannot repeat them. A search for the maker''s names, strings and code addresses is made before
+    a push.'
+  consequences:
+  - Tests in the repository use manual examples, synthetic programs and own firmware only (REQ-SIM-073).
+  - A behaviour seen only in the maker's firmware names that origin and is not verified until a public source or a measurement on a unit confirms it.
+- id: ADR-SIM-HALT-WHOLE-BOARD
+  title: A debugger stop halts the whole board
+  status: accepted
+  date: '2026-11-26'
+  context: With one GDB stub per core, stopping one core while the others run would make the run depend on how long
+    the user waits at a breakpoint.
+  decision: 'While any core is stopped by its GDB stub, simulated time stops for every chip; a continue resumes
+    them together. The board owns time: the stubs are polled between quanta, and --gdb waits for the debugger to
+    attach before starting (like QEMU -S).'
+  consequences:
+  - Debugging does not change results (REQ-SIM-044, REQ-SIM-020).
+  - Real hardware behaves differently (other chips keep running); this is documented in the user guide.
+- id: ADR-SIM-SHARED-SHARC-ISA
+  title: The SHARC core uses the toolchain's instruction-set tables
+  status: accepted
+  date: '2026-11-26'
+  context: The simulator's SHARC core and the open-sharc-toolchain both need SHARC decode tables, operand fields
+    and assembly syntax; two copies would drift and a fix would reach only one of them.
+  decision: The sharc crate depends on open-sharc-toolchain's sharc-isa crate (by path in the workspace) for decoding
+    and disassembly; execution semantics stay in the simulator. In the engineering model FU-SHARC depends on tc::IF-TC-ISA-API
+    through the dependency on the toolchain model, resolved locally with an engmod.work.yml above the checkout.
+  consequences:
+  - An ISA fix reaches the simulator and the toolchain at once.
+  - A shared misreading of the manual passes the end-to-end tests of both, so decode is also tested against the
+    PGR examples directly (RISK-SIM-ORACLE-SHARED-BUG).
+  - Validating the simulator model needs the toolchain model (the workspace file or a published module).
+- id: ADR-SIM-USB-PCAP-TRACE
+  title: USB traces as pcap LINKTYPE_USB_2_0 with on-wire CRCs
+  status: accepted
+  date: '2026-11-26'
+  context: USB traffic between the simulated device controller and a host must be inspectable. A custom trace format
+    needs its own viewer and decoders; USB-level pcap with packet-level link type is decoded by Wireshark down to
+    the class protocols (UAC2, MIDI, vendor) without new tooling.
+  decision: The usbip crate writes USB traces as pcap (nanosecond timestamps in simulated time) with LINKTYPE_USB_2_0
+    (288), one record per packet with PID, data and CRC5/CRC16 computed as on the wire (USB 2.0 section 8.3), next
+    to a plain text trace.
+  consequences:
+  - Wireshark opens simulator USB traces directly; captures from a real unit with a USB 2.0 analyser in the same
+    link type can be compared packet by packet (REQ-SIM-081).
+  - The trace is packet level, not bus-state level (no SE0/J/K timing, no bit stuffing); that is listed as unmodelled.
+- id: ADR-SIM-USBIP-REPLAY
+  title: USB/IP inputs applied at recorded simulated time and replayable without sockets
+  status: accepted
+  date: '2026-11-26'
+  context: USB/IP requests from the PC arrive at wall-clock times decided by the PC and the network; applying them
+    as they arrive would make a run depend on host timing, breaking determinism (REQ-SIM-020, REQ-SIM-022).
+  decision: The USB/IP server (Exporter) is polled by the board loop; each PC request is applied at the simulated
+    time of the advance call that picks it up, and is recorded in an input log with that time. Exporter::replay
+    re-applies a log with no sockets, reproducing the run bit for bit.
+  consequences:
+  - A session with a live PC (for example a Linux kernel attach through vhci-hcd) can be replayed in CI (REQ-SIM-023).
+  - The PC sees simulated-time latency; a slow simulation looks like a slow device, never like a different one.
+- id: ADR-SIM-HLE-RESIDENT-LOADER
+  title: High-level model of the unit's resident image loader
+  status: accepted
+  date: '2026-11-26'
+  context: The host image is started by a loader resident on the unit, not part of any update package and not public
+    (spec 02 section 4.2). Executing it would need a dump from a unit, which may not be shipped or required. Spec
+    02 documents its contract - the checks on the image header, the clock and EMC state it leaves, the SRAM it uses
+    - because new host firmware depends on it.
+  decision: The board's host chip glue reproduces that documented contract (HostChip::load_resident) - image checks,
+    PLL1 at 204 MHz and base clocks, EMC configured, the loader's SRAM area - then starts the image, each step citing
+    spec 02. Nothing of the loader's code or internal behaviour beyond the spec is modelled.
+  consequences:
+  - Host images boot without any unit dump (REQ-SIM-031, REQ-SIM-032).
+  - The contract is UNVERIFIED in the spec; differences found later are spec changes first, model changes second.
+  - A replacement loader built by us would run through the same boot path once the boot ROM HLE loads it.
+  - The boot-ROM and SPIFI path stays available, so a loader of our own can be booted instead of the HLE.
+- id: ADR-SIM-LICENCE-GPL
+  title: GPL-3.0-or-later licence for the simulator; the SDK stays MIT
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-04'
+    statement: 'The owner decided on 2026-12-04, in conversation, to relicense the simulator and the SDK under the GPL; an AI agent wrote it down. An AI agent then narrowed it to the simulator; the SDK stayed MIT until 2026-12-24.'
+    independence: other-person
+  context: The simulator was MIT and allowed third-party dependencies under permissive licences only. The toolchain is
+    relicensed the same way. All code in this repository is the project's own; docs/third-party.md
+    lists only dependencies, all under GPL-3.0-compatible licences.
+  decision: The simulator is licensed GPL-3.0-or-later (LICENSE holds the GPL-3.0 text; every crate and fuzz/ declare
+    it; SPDX headers name it). deny.toml allows permissive and GPL-3.0-compatible copyleft licences (GPL-3.0,
+    GPL-2.0-or-later, LGPL-2.1/3.0, MPL-2.0); GPL-2.0-only, AGPL without a decision and non-free licences stay out.
+    Third-party code keeps its own licence. The SDK (open-helixlt-sdk) deliberately stays MIT, because its libraries
+    (board support, HAL, register-access and package-format crates, anything linked into firmware) end up inside
+    other people's products.
+  consequences:
+  - 'crates/usbip and its dependency crates/sim-core stay MIT (LICENSES/MIT.txt), because the MIT SDK''s update client hxupdate links them, and anything the SDK links must stay permissive.'
+  - repo-policy checks the licence fields, the LICENSE text and every SPDX header (licence_fields, licence_text_and_spdx).
+  - A product cannot link simulator crates without becoming GPL; only the SDK is meant to be linked into products.
+  - ADR-SIM-LICENCE-ONE proposes the GPL without exceptions, and the files already follow it; until the owner accepts it, this record is the owner's only recorded acceptance.
+- id: ADR-SIM-LICENCE-ONE
+  title: GPL-3.0-or-later for every package of the simulator, as for every repository of the project
+  status: proposed
+  date: '2026-12-24'
+  context: 'crates/usbip and crates/sim-core were under the MIT licence, because the SDK links them and was under it as
+    well. The owner asked for one licence, the GPL, in all repositories (2026-12-24, in conversation; the owner''s own acceptance is still to be recorded).'
+  decision: The simulator is licensed GPL-3.0-or-later without exception. LICENSE holds the text all repositories
+    share; every package, fuzz/ and formal/ included, declares it, and SPDX headers name it. deny.toml allows
+    permissive and GPL-3.0-compatible copyleft dependencies (GPL-3.0, GPL-2.0-or-later, LGPL-2.1/3.0, MPL-2.0);
+    GPL-2.0-only, AGPL without a decision and non-free licences stay out. Third-party code keeps its own licence and
+    notices.
+  consequences:
+  - repo-policy fails when a package or a file of ours states another licence and is not on the list of exceptions,
+    which the README repeats with the reasons; the list is empty.
+  - Would supersede ADR-SIM-LICENCE-GPL when the owner accepts it.
+- id: ADR-SIM-COSIM-LATE-DELIVERY
+  title: 'Fixed-order quanta: exact delivery forward, bounded late delivery backward'
+  status: accepted
+  date: '2026-11-27'
+  context: Chips run one after another within a quantum. A signal to a chip earlier in the order arrives after that
+    chip already ran past its time. Conservative lookahead or rollback would avoid that at the cost of speed and
+    complexity.
+  decision: The board advances chips in a fixed order; a signal to a chip later in the order is delivered at its
+    exact time, a signal to a chip earlier in the order is delivered late by at most one quantum, and every late
+    delivery is counted. The default quantum is 1 us (10 us measured 1.75 times faster on the host phase).
+  consequences:
+  - The latency bound of REQ-SIM-013 holds by construction; the late-delivery count is part of the run report.
+  - 'No rollback: runs stay simple and deterministic.'
+- id: ADR-SIM-SYNC-CALLS
+  title: Synchronous peers are called through the board
+  status: accepted
+  date: '2026-11-27'
+  context: SPI full duplex, I2C acknowledge and similar exchanges need the peer's answer in the same instruction.
+  decision: A chip calls a synchronous peer through the board (Io::call), which first catches the callee up to the
+    caller's time; re-entrant calls are refused and reported.
+  consequences:
+  - The callee is never behind the caller during a synchronous exchange.
+  - Call cycles between chips show up as reported errors, not deadlocks.
+- id: ADR-SIM-CLONE-SNAPSHOTS
+  title: Chips hold no peers, so a board snapshot is a deep copy
+  status: accepted
+  date: '2026-11-27'
+  context: Snapshots let tests fork a run (for example a power cut at every step) without replaying from reset.
+    Models holding references to their peers cannot be copied safely.
+  decision: Chips get their peers per call (Ext, CoreLink) and hold none; every model implements Clone, and a board
+    snapshot is a deep copy, fallible per chip.
+  consequences:
+  - Power-cut sweeps and bisection restart from snapshots.
+  - A model that cannot be cloned reports it instead of being shared.
+- id: ADR-SIM-CHECKPOINTS
+  title: Checkpoints are board snapshots plus the USB/IP session, taken only where no USB transfer is in flight
+  status: accepted
+  date: '2026-12-01'
+  context: Conformance and update runs last days to weeks; a crash must not lose the run. A board snapshot alone
+    restarts the USB/IP exporter, which re-enumerates the device (port reset, SET_ADDRESS, SET_CONFIGURATION) in the
+    middle of the session. Saving transfers in flight would need the client's half of each URB (its sequence numbers
+    and buffers) restored as well.
+  decision: '--checkpoint FILE[,every=TIME] writes the board snapshot followed by tagged sections (snapshot format 3);
+    with --usbip one section holds the exporter between transfers (host model, enumeration phase, configuration,
+    alternate settings, toggles, exported record). A checkpoint is taken only when the exporter is quiescent; a
+    driver asks for one at its own quiet point through FILE.request or SIGUSR1 and waits for the `saved checkpoint`
+    line. Files are written to FILE.tmp, fsynced and renamed, the previous one kept as FILE.prev. A resumed run holds
+    simulated time until the client imports again. Alternatives: saving in-flight URBs (needs client state in the
+    simulator''s file), a control socket for requests (more code than a file and a signal).'
+  consequences:
+  - A resumed session continues without re-enumeration; the client keeps its own cursor next to the checkpoint.
+  - Clients that keep an URB posted at all times get no checkpoint until they pause it.
+  - Snapshot files of format 2 are refused by builds with format 3 (layout fingerprint).
+- id: ADR-SIM-NET-RESOLUTION
+  title: 'Net resolution: strong drive over pad pull over board pull'
+  status: accepted
+  date: '2026-11-27'
+  context: Shared pins and wires need a defined level when several drivers or pulls act on them.
+  decision: A net resolves strong drive over a pad pull over a board pull; two opposite strong drives are reported
+    as a short.
+  consequences:
+  - Firmware that drives a pin against another chip is reported, as it would damage hardware.
+- id: ADR-SIM-M4-M0-INTERLEAVE
+  title: M4 and M0 interleaved by local time
+  status: accepted
+  date: '2026-11-27'
+  context: The LPC4350's two cores share memory and events; lock-step per cycle is slow, a full quantum each is
+    too coarse for shared-memory handshakes.
+  decision: The core that is behind in local time runs next, never more than 1 us ahead of the other.
+  consequences:
+  - Shared-memory protocols see interleavings close to hardware without per-cycle cost.
+- id: ADR-SIM-DDR2-SPARSE
+  title: DSP external memory as a sparse x16 DDR2 store with the HWR packing
+  status: accepted
+  date: '2026-11-27'
+  context: The DSPs' external DDR2 is large and mostly unused by a run; the hardware reference defines how 32-bit
+    data, instructions and VISA instructions are packed into 16-bit DDR2 words.
+  decision: External memory is a sparse store of x16 DDR2 units with the HWR packing (data 2A, ISA 3L, VISA S).
+  consequences:
+  - Memory cost follows what firmware touches; packing errors show as wrong instruction words, as on hardware.
+- id: ADR-SIM-BOARD-OPTIONS
+  title: Board facts the specs leave open are explicit options
+  status: accepted
+  date: '2026-11-27'
+  context: Some wiring and values are not settled by the specs (pulls, the DSP ready flag, the far end of I2S0,
+    link-port pairing, DAI clocks, SDRAM size, CLKIN).
+  decision: 'Each open fact is a BoardOptions field with a default, recorded with its reasoning in docs/open-questions.md
+    (board items 1-13): for example DSP ready on FLAG2, link ports LP0 to LP0, 64 MiB SDRAM, CLKIN 25 MHz.'
+  consequences:
+  - A spec decision changes a default, not code.
+  - A run records the options it used.
+- id: ADR-SIM-SEMIHOSTING
+  title: Semihosting in the board's host glue
+  status: accepted
+  date: '2026-11-27'
+  context: Test firmware needs to print and to end a run with an exit code; cores halt on BKPT.
+  decision: The board's host glue handles BKPT 0xAB as Arm semihosting (console output, exit), which gives the CLI
+    its exit code.
+  consequences:
+  - Own test firmware runs in CI and reports pass or fail through the exit code.
+- id: ADR-SIM-PERF-EQUIVALENCE
+  title: Speed-ups only with an exact-equivalence test against plain stepping
+  status: accepted
+  date: '2026-11-27'
+  context: Two SHARCs at 450 MHz and the host cores make full-board runs slow (well below real time). Caches, fast-forwarding
+    and batching speed runs up but can change results if they are wrong, which would break determinism and fidelity
+    (REQ-SIM-020, REQ-SIM-001).
+  decision: 'Every speed-up keeps the simulated result bit for bit and comes with a test that compares it with plain
+    per-instruction stepping: the Arm basic-block cache (IT blocks resolved at build time, invalidated per 256-byte
+    code line), polling-loop detection and idle fast-forward to the next wake deadline, the SHARC decode cache,
+    change-driven evaluation (GIMA, RIT, SCT) and burst replay of SSP DMA. A speed-up that changes timing at all
+    (SSP burst mode) is off by default and switched on explicitly (--ssp-burst). Plain-memory fast paths use unsafe
+    only behind a documented constructor contract.'
+  consequences:
+  - Speed-ups never change a run's result unless the user opts in to one that is documented as timing-changing.
+  - docs/performance.md records the measurements and the hot spots.
+- id: ADR-SIM-OPTIONAL-JIT
+  title: Optional Cranelift JIT tiers behind a feature, checked against the interpreter
+  status: accepted
+  date: '2026-11-27'
+  context: Full-board runs with two SHARC DSPs are far below real time; hot hardware-loop bodies dominate. A JIT
+    compiles them to host code; writing an own code generator is a large effort, Cranelift is a mature permissively
+    licensed one (Apache-2.0 WITH LLVM-exception).
+  decision: The sharc and armv7m crates have optional JIT tiers (cargo feature jit) built on Cranelift for hardware-loop
+    bodies and hot blocks, above the predecoded block tier. The interpreter stays the reference; each tier has differential
+    tests against it, and the feature is off unless enabled.
+  consequences:
+  - Default builds and CI results do not depend on the JIT; enabling it must not change a run's result (ADR-SIM-PERF-EQUIVALENCE).
+  - Cranelift and its dependencies are recorded in docs/third-party.md and allowed by deny.toml.
+- id: ADR-SIM-MODEL-RENDERS
+  title: Rendered model documentation is a CI artifact, not committed
+  status: accepted
+  date: '2026-11-27'
+  context: model/generate.sh renders ARCHITECTURE.adoc, DECISIONS.adoc, the views and TRACE-MATRIX.json. Committed
+    renders churned about a megabyte per model pass and went stale between passes; the family repository open-helixlt
+    already uploads its renders as an artifact.
+  decision: The YAML model is the only committed source. model/generated/ is ignored; the CI model job validates
+    the model and uploads model/generated/ as the artifact model-docs. Locally, model/generate.sh renders the same
+    files.
+  consequences:
+  - Reviewers read the rendered documentation from the CI run of a commit (artifact model-docs).
+  - History holds only model changes.
+- id: ADR-SIM-STATIC-ANALYSIS
+  title: Curated lints with a ratchet, supply-chain and C static analysis
+  status: accepted
+  date: '2026-11-27'
+  context: Clippy defaults miss unsafe-code and outside-input hazards, blanket pedantic buries them in style findings,
+    and fixing every finding at once would stall other work. Supply-chain, embedded-target and C checks were not run
+    at all. Details in docs/static-analysis.md.
+  decision: Static analysis uses a curated lint set enforced in CI by one local entry point (scripts/lint.sh), with a
+    ratchet for findings main is not yet clean for, plus supply-chain, embedded-target, C and coverage checks as listed
+    below.
+  consequences:
+  - 'Lint set (D1): a curated [workspace.lints] (unsafe_op_in_unsafe_fn and missing_safety_doc deny, raw-pointer cast
+    lints, dbg/todo/mem_forget, unused_qualifications, a 14-lint pedantic subset) enforced by clippy -D warnings; not
+    blanket pedantic, which is mostly style and buries the useful lints. Generated register-access crates do not inherit
+    it. This repo also enforces undocumented_unsafe_blocks.'
+  - 'Ratchet (D2): lints main is not yet clean for are listed in lint-ratchet.toml with per-crate counts, a date and
+    a reason, allowed in the gate, counted by scripts/lint-ratchet.py, and may only fall; a lint at 0 moves into [workspace.lints].
+    C code has the same in c-ratchet.txt.'
+  - 'Outside input (D3): indexing_slicing and arithmetic_side_effects apply in the crates that parse outside input (usbip).
+    cast_possible_truncation and cast_sign_loss apply only to register and bus models and encoders.'
+  - 'Supply chain (D4): full cargo deny check (advisories included; unmaintained crates only with dated ignores) for
+    every workspace; cargo-machete with machete-allow.txt (crate, dependency, reason, date); typos with the shared typos.toml.'
+  - 'Embedded targets (D5): clippy for thumbv7em-none-eabihf, thumbv7em-none-eabi, thumbv7m-none-eabi and thumbv6m-none-eabi
+    on the no_std crates, images and templates (NOSTD in scripts/lint.sh), where the repo has them.'
+  - 'Toolchains (D6): nightly (pinned nightly-2026-11-26) only for Miri (scripts/miri.sh, without the JIT) and cargo-fuzz
+    (fuzz/, its own workspace; 60 s per target in CI, longer runs locally); stable 1.94 for everything else. typos-cli
+    1.40.0 and cargo-machete 0.9.1 are pinned as the last releases that build on 1.94.'
+  - 'C code (D7): host builds with -Wall -Wextra -Wconversion -Werror (missing-field-initializers off for designated
+    initializers), clang-tidy (bugprone, cert, clang-analyzer, misc, a readability subset; checks assuming 8-bit char
+    or 64-bit size_t off, since the SHARC has 32-bit words), cppcheck, and ASan/UBSan runs of the C tests (scripts/c-check.sh),
+    where the repo has C code.'
+  - 'Coverage (D8): a cargo-llvm-cov report job, not a gate.'
+  - 'Snapshots (D10): the snapshot format moves from bincode 1.x (unmaintained) to postcard.'
+  - Before merging, run scripts/lint.sh fmt clippy nostd ratchet (the full scripts/lint.sh before milestones);
+    it runs the CI checks with the ratchet allowances.
+- id: ADR-SIM-CI-MINUTES
+  title: Short jobs on every push, the complete tests weekly, by hand and before a piece goes to main
+  status: accepted
+  date: '2026-12-24'
+  acceptedBy:
+    actor: claude-opus-5-6
+    role: ai-decides
+    date: '2026-12-24'
+    statement: 'Decided by an AI agent under the AI decides option; not reviewed by the owner. Options: everything on
+      each push; the complete tests only weekly; also by hand and before a piece goes to main (chosen).'
+    independence: same-model
+  context: GitHub gives a public repository machines with four processors for at most six hours a job. The complete
+    tests take several hours of processor.
+  decision: Pushes and pull requests run lint, unit tests, policy, licences and the model; Miri, Kani, fuzz, coverage and
+    the Quint checks run weekly and by hand on a branch.
+  consequences:
+  - A fault that only the complete tests find is found before the piece goes to main, or within a week.
+  - No script imitates the workflows on one computer. The scripts that the jobs call run there as they are, and
+    scripts/test_reachable.py fails when no job calls one of them or the tests of a workspace.
+- id: DEC-SIM-HEALTH-BASELINE
+  title: The existing code health debt of the simulator is recorded in model/health-baseline.json
+  status: accepted
+  date: '2026-12-02'
+  acceptedBy:
+    actor: ACT-OWNER
+    date: '2026-12-03'
+    statement: 'The owner accepted this decision on 2026-12-03, in conversation; an AI agent wrote it down: every code health
+      baseline and Kani decision of the engineering-model upgrade is accepted.'
+    independence: other-person
+  context: The engineering-model tool v0.11 and later require the health block at the product tier, and code health
+    findings are errors at product. The code written before the scan existed carries 2330 findings at the product
+    limits (complex, large and deeply nested functions, many arguments, mostly in the instruction executors and
+    peripheral register decoders, where one function per instruction group or register block follows the manual's
+    tables). This record was drafted by an AI agent; the owner has not reviewed the individual findings.
+  decision: Accept the findings listed in model/health-baseline.json (written by enghealth baseline write at the
+    product tier) as existing debt. The baseline only shrinks; enghealth check in CI fails on a new or worse finding
+    in a changed file, so new code meets the limits.
+  consequences:
+  - A refactor that removes a finding removes its baseline entry (enghealth baseline write); a stale entry is an
+    error at product.
+  - Accepting this decision was the owner's call; the owner accepted it on 2026-12-03 (acceptedBy).
+- id: ADR-SIM-KANI-PROOFS
+  title: Kani proofs for pure address, decode and parsing code, recorded as model evidence
+  status: accepted
+  date: '2026-12-02'
+  acceptedBy:
+    actor: ACT-OWNER
+    date: '2026-12-03'
+    statement: 'The owner accepted this decision on 2026-12-03, in conversation; an AI agent wrote it down: every code health
+      baseline and Kani decision of the engineering-model upgrade is accepted.'
+    independence: other-person
+  context: 'Owner request (2026-12-02): turn on Kani and the code-health checks with the engineering model at its
+    latest version. Unit and differential tests check examples; the SHARC address arithmetic, the internal memory map
+    and the USB/IP parser take every value of their inputs, and the parser takes bytes from
+    the network.'
+  decision: Kani harnesses in src/proofs.rs of each crate, under cfg(kani), prove properties of pure functions for every
+    input within stated bounds (no stubs). scripts/kani.sh runs them one crate at a time and records each run with
+    engkani record in model/generated/kani/results.json, which the trace reads as analysis evidence. CI runs them in
+    a weekly job and checks the committed record.
+  consequences:
+  - A change to a crate with harnesses makes its record stale until scripts/kani.sh is run again.
+  - Code that needs the whole simulator state (the executors, the board) stays covered by tests, not proofs.
+  - The SHARC decoder is the toolchain's sharc-isa crate and is proved there; a harness over every 48-bit word through
+    the whole form table did not finish in 25 minutes here.
+- id: ADR-SIM-NO-REQUIREMENT-DEFERS
+  title: Per-file defers replace the code-wide TRLC-LINKS defer
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-04'
+    statement: 'ADR-SIM-NO-REQUIREMENT-DEFERS is accepted by the owner on 2026-12-04.'
+    independence: other-person
+  context: 'POAM-SIM-HELPER-MARKERS deferred code.missing_trlc_link for the whole code tree. Every function now carries
+    TRLC-LINKS to the requirement it implements or verifies, except the functions of 17 files that serve no approved
+    requirement (debugger and profiler, speed counters and benchmarks, semihosting, the web UI display and synth, the
+    lint ratchet). engineering-model-go v0.14.2 matches a located defer (code and file path) against findings whose
+    path carries a line list, so POAM-SIM-NO-REQUIREMENT defers exactly those 17 files. enghealth check against main
+    reports the new item as a policy weakening, although it narrows the defer from every file to 17: a known engine
+    bug (a removed code-wide defer is not set against the new located ones).'
+  decision: 'Proposed, not accepted: record POAM-SIM-NO-REQUIREMENT as intended and name this decision as
+    health.policyDecision in engmod.yml (in place of DEC-SIM-HEALTH-BASELINE, whose baseline it does not change), so
+    that enghealth check against a base with the code-wide defer passes.'
+  consequences:
+  - Until the owner accepts it, enghealth check --base main reports the one weakening; against later bases it does not
+    appear.
+  - A new function without TRLC-LINKS outside the 17 files is an error in engdoc.
+  - The owner decides per file whether a requirement is missing or the code goes.
+- id: ADR-SIM-SHARCPLUS-LOOP-EXIT
+  title: SHARC+ counter loops end with the flush of their loop mode
+  status: accepted
+  date: '2026-12-05'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-05'
+    statement: 'ADR-SIM-SHARCPLUS-LOOP-EXIT is accepted by the owner on 2026-12-05.'
+    independence: other-person
+  context: 'The SHARC+ timing model charged the eleven-cycle loop exit flush (PRM table 4-41) only to counter loops of
+    1, 2 or 4 instructions and nothing to longer ones, whatever the DO''s mode bit 23. The PRM (4-33..4-37) has
+    E2-active loops (bit 23 clear, or MODE2.SLOWLOOP set) flush eleven cycles at every termination and F1-active loops
+    (bit 23, `(F)`, which the toolchain now emits, ADR-TC-SHARCPLUS-F1-LOOPS) end without overhead, except loops whose
+    fully unrolled length is below eleven instructions, which always run E2-active.'
+  decision: 'Proposed: the SHARC+ core records each DO''s mode bit and initial count with its loop stack entry and
+    charges a counter loop exit eleven cycles unless it is F1-active (bit 23 set, MODE2.SLOWLOOP clear, length x count
+    of at least eleven); arithmetic loops keep their eleven. An `(F)` loop with a change of flow, IDLE, DO or IF NOT LCE
+    among its last eleven instructions is a loop rule violation (F1LoopFlow, undefined: strict mode stops). The
+    ADSP-2146x model is unchanged (its golden snapshot bytes are the same).'
+  consequences:
+  - SHARC+ cycle counts of code without `(F)` loops rise by eleven per loop termination (all E2-active loops longer
+    than four instructions); `(F)` loops of 1, 2 or 4 instructions with a large count lose their eleven.
+  - 'Open: whether `(F)` loops of 1, 2 or 4 instructions with a large count flush on silicon (toolchain open question
+    #sp-f1-short); the model follows PRM 4-37.'
+  - sharc-wcet's SHARC+ loop exit cost (sharc_isa::machine Flow::CounterLoopExit) still has the old rule; the
+    toolchain should take the loop mode into its flow cost so both agree.
+- id: ADR-SIM-SHARCPLUS-PM-CONFLICT
+  title: SHARC+ PM-bus conflict with fetch n+5 and cross-PE transfer stall
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: claude-opus-5-6
+    role: ai-decides
+    date: '2026-12-07'
+    statement: 'Accepted by an AI agent on 2026-12-07, which the owner allowed in general; the owner did not
+      see this decision. Options: keep the rule of the ADSP-2146x (conflict with the fetch of n+2); the rule of the
+      SHARC+ reference (n+5) with the cross-PE stall (chosen).'
+  context: 'The SHARC+ core applied the ADSP-2146x PM-bus / instruction-fetch conflict rule unchanged (fetch of n+2,
+    PGR 4-80), and did not delay a fresh two-cycle result moved to the other PE''s data registers. The SHARC+ Core
+    Programming Reference rev 1.5 keeps the 32-entry instruction-conflict cache (pp. 4-48..4-50, figure 4-9, table
+    1-1) but puts the conflicting fetch at n+5 (table 4-19), and table 4-43 row 1 delays a floating-point compute or
+    multiplier result moved to any register outside the relevant PE.'
+  decision: 'The SHARC+ core looks up the instruction five fetches later on the fetched path (delay slots,
+    back to the innermost loop''s top while it goes back) in the conflict cache for PM-bus data accesses and the DM
+    fetch-block conflict (REQ-SIM-108), and charges one stall for a register transfer of a fresh two-cycle result to a
+    register outside its PE, including R to S, S to R and the Rd <-> Sc swap (REQ-SIM-109). The ADSP-2146x model is
+    unchanged (n+2; its golden snapshot passes). Ambiguities: docs/open-questions.md #sp-pm-conflict, #sp-xfer.'
+  consequences:
+  - Golden SHARC+ cycle expectations change (asm-ref-plus biquad hand asm 57.2 -> 60.0 cycles/sample, FIR 39.5 ->
+    40.0; compiled C unchanged); outputs are bit-identical.
+  - The SHARC+ conflict stalls are real, not a model artefact; hand schedules tuned for n+2 should be re-tuned for n+5.
+  - The toolchain's SharcPlus machine model has no PM-conflict cost; sharc-wcet and the scheduler do not see it yet.
+- id: ADR-SIM-EMMC-DELTA-IDENTITY
+  title: eMMC image deltas keep the full image's SHA-256 as their identity
+  status: accepted
+  date: '2026-12-21'
+  acceptedBy:
+    actor: claude-opus-5-5
+    role: ai-decides
+    date: '2026-12-21'
+    statement: 'ADR-SIM-EMMC-DELTA-IDENTITY is accepted by an AI agent under the AI decides option
+      (ADR-SIM-MODEL-TIER); the owner audits it.'
+    independence: same-model
+  context: 'A power-cut sweep writes one full card image (3.9 GB, about 225 MB allocated) per cut and per recovery,
+    about 100 GB per sweep. Storing an image as a base plus the sectors that differ (a delta) removes that, but the
+    hash lines (`emmc-image:`, `emmc-out:`, emmc-cut `out=`) that chain a sweep''s evidence name images by SHA-256,
+    and the gate (hxupdate attest-sweep) compares them with each other and with the hash of the final image file. A
+    SHA-256 cannot be derived from the base''s hash and a delta; a hash composed of per-chunk hashes (a Merkle root)
+    would be cheap but a different value from that of the same image stored whole.'
+  decision: 'A delta is named by the SHA-256 of the full logical image it stands for, streamed from the base file and
+    the delta (nothing materialised), the same value its materialised file has. Every hash line keeps its meaning, so
+    evidence from delta runs and full-image runs is comparable and chains across both; the write log of a run from a
+    delta is byte-identical to the one from the full image. Output deltas are always relative to the run''s --emmc
+    base (never a delta of a delta). The gate''s only change is to read a final image given as a delta against the
+    parent''s input image as the full image (hxupdate::image).'
+  consequences:
+  - Each image line still costs one pass over the logical card (about 3.9 GB of SHA-256 for a Helix card), as for
+    full images; the saving is disk and copying, and emmc-cut --plan hashes the base once per batch, not per cut.
+  - A run from a delta checks the image hash against the delta's header; a wrong base is refused unless it differs
+    only in sectors the delta replaces (then the image, and so the evidence, is the same).
+- id: ADR-SIM-FACT-ORIGINS
+  title: Every fact names the kind of its origin
+  status: accepted
+  date: '2026-12-24'
+  acceptedBy:
+    actor: claude-opus-5-6
+    role: ai-decides
+    date: '2026-12-24'
+    statement: 'Decided by an AI agent under the AI decides option; not seen by the owner. Options: leave the origin out (a reader takes an unsourced fact for a public one); mark only new facts; mark every fact by the kind of its origin, piece by piece, and say so where it is not known any more (chosen).'
+  context: 'Some hardware and protocol facts were stated without their origin, also when they were learned from the
+    maker''s firmware. A reader could not tell a public fact from another one.'
+  decision: 'Every fact on the hardware or a protocol names the kind of its origin beside the fact, its table or its
+    section: public manual, measured on a unit, seen in the maker''s firmware, package or program, own choice, or
+    origin not known any more. Nobody guesses an origin.'
+  consequences:
+  - The files are marked piece by piece, after the specifications.
+  - A fact taken from a specification cites its section, which names the origin.

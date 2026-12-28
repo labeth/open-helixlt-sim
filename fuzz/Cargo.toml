@@ -1,0 +1,28 @@
+# Fuzz targets (cargo-fuzz, nightly; docs/static-analysis.md). A workspace of its own: the
+# libFuzzer runtime is not a dependency of the simulator.
+[package]
+name = "helixlt-sim-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+usbip = { path = "../crates/usbip" }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "usbip"
+path = "fuzz_targets/usbip.rs"
+test = false
+doc = false
+bench = false

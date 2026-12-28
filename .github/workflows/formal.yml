@@ -1,0 +1,55 @@
+# Formal verification (docs/formal-verification.md): the Quint specifications under formal/,
+# checked with the Quint simulator and TLC. Every push and pull request runs
+# `formal/check.sh ci`; the nightly run and a manual run do `full`. ci.yml may call it
+# (workflow_call); the results are uploaded as the artifact formal-results.
+# Quint is pinned in formal/package-lock.json; Apalache and the Quint evaluator are pinned
+# with SHA-256 in formal/tools/versions.env and cached.
+name: formal
+on:
+  schedule:
+    - cron: '17 3 * * 1'  # weekly
+  workflow_dispatch:
+  workflow_call:
+# bash fails a step when any command of a pipe fails
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+concurrency:
+  group: formal-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+jobs:
+  quint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444   # v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: formal/package-lock.json
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961   # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Cache Apalache and the Quint evaluator
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830   # v4
+        with:
+          path: formal/.quint
+          key: quint-tools-${{ hashFiles('formal/tools/versions.env') }}
+      - name: Install the pinned tools
+        run: formal/tools/setup.sh
+      - name: Formal checks
+        run: formal/check.sh ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'full' || 'ci' }}
+      # per-requirement results for the engineering model (model job: needs formal)
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4   # v5
+        if: always()
+        with:
+          name: formal-results
+          path: formal/test-results/formal.json
+          if-no-files-found: error

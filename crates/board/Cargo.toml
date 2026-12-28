@@ -1,0 +1,34 @@
+[package]
+name = "board"
+description = "Helix LT board for the simulator: wiring per the open-helixlt specs, reset/clock tree, co-simulation loop, packages, eMMC layout, converters"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sim-core = { path = "../sim-core" }
+devices = { path = "../devices" }
+armv7m = { path = "../armv7m" }
+lpc40xx = { path = "../lpc40xx" }
+lpc43xx = { path = "../lpc43xx" }
+sharc = { path = "../sharc" }
+adsp2146x = { path = "../adsp2146x" }
+flate2 = "1.1"
+md-5 = "0.11"
+crc32fast = "1.5"
+serde = { version = "1", features = ["derive", "rc"], optional = true }
+postcard = { version = "1", default-features = false, features = ["use-std"], optional = true }
+
+[dev-dependencies]
+sharc-as = { path = "../../../open-sharc-toolchain/crates/sharc-as" }
+sharc-isa = { path = "../../../open-sharc-toolchain/crates/sharc-isa" }
+sharc-ld = { path = "../../../open-sharc-toolchain/crates/sharc-ld" }
+
+[features]
+# Native-code tier of the Arm cores (armv7m Cranelift JIT).
+jit = ["armv7m/jit"]
+# Snapshots to file: serde state of every chip, written with postcard.
+snapshot = ["dep:serde", "dep:postcard", "sim-core/snapshot", "devices/snapshot", "armv7m/snapshot", "lpc40xx/snapshot", "lpc43xx/snapshot", "sharc/snapshot", "adsp2146x/snapshot"]
+
+[lints]
+workspace = true

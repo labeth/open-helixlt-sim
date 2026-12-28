@@ -1,0 +1,28 @@
+[package]
+name = "tools"
+description = "Command-line tools for the Helix LT simulator: sharc-dis (SHARC disassembler)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sharc-isa = { path = "../../../open-sharc-toolchain/crates/sharc-isa" }
+sharc = { path = "../sharc" }
+
+[[bin]]
+name = "sharc-dis"
+path = "src/bin/sharc-dis.rs"
+
+[[bin]]
+name = "sharc-dbg"
+path = "src/bin/sharc-dbg.rs"
+
+[[bin]]
+name = "sharc-runlog-diff"
+path = "src/bin/sharc-runlog-diff.rs"
+
+[dev-dependencies]
+sharc-as = { path = "../../../open-sharc-toolchain/crates/sharc-as" }
+
+[lints]
+workspace = true

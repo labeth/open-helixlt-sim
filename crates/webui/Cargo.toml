@@ -1,0 +1,9 @@
+[package]
+name = "webui"
+description = "Web front end of the unit (page, HTTP/WebSocket server, instrument input) shared by the simulator and native front ends; no dependencies"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true

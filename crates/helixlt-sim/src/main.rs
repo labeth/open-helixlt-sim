@@ -26,6 +26,8 @@ mod pins;
 mod report;
 mod run;
 mod span_io;
+mod stomp_dsp;
+mod stomp_run;
 mod usbscript;
 mod verdict;
 #[cfg(feature = "web")]
@@ -83,6 +85,10 @@ enum Cmd {
     /// difference of each and fails if there is one. The commit of the simulator, which its log
     /// and the write log name, may differ.
     Compare(compare::CompareArgs),
+    /// Run the HX Stomp Stage (a) DSP-only simulator (single ADSP-21469 with host stand-in).
+    StompDsp(stomp_dsp::StompDspArgs),
+    /// Run the HX Stomp Stage (b)/(c) full simulator (LPC4350 host + single ADSP-21469 DSP).
+    Stomp(stomp_run::StompRunArgs),
 }
 
 #[derive(Args, Debug)]
@@ -450,11 +456,8 @@ fn on_signals() {
 fn on_signals() {}
 
 // TRLC-LINKS: REQ-SIM-030
-// ENGMODEL-LINKS: IF-CLI, IF-AUDIO-IO, IF-FIRMWARE-LOAD
-fn main() -> ExitCode {
-    on_signals();
-    let cli = Cli::parse();
-    let r = match cli.cmd {
+fn dispatch(cmd: Cmd) -> R {
+    match cmd {
         Cmd::Info { package } => info(&package),
         Cmd::Mkemmc {
             package,
@@ -469,10 +472,27 @@ fn main() -> ExitCode {
         }),
         Cmd::Run(a) => run::run(*a),
         Cmd::EmmcCut(c) => emmc_cut::emmc_cut(&c),
+        other => dispatch_extra(other),
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-030
+fn dispatch_extra(cmd: Cmd) -> R {
+    match cmd {
         Cmd::EmmcMaterialise(m) => emmc_delta::materialise(&m),
         Cmd::Compare(c) => compare::compare(&c),
-    };
-    match r {
+        Cmd::StompDsp(a) => stomp_dsp::run(a),
+        Cmd::Stomp(a) => stomp_run::run(a),
+        _ => unreachable!(),
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-030
+// ENGMODEL-LINKS: IF-CLI, IF-AUDIO-IO, IF-FIRMWARE-LOAD
+fn main() -> ExitCode {
+    on_signals();
+    let cli = Cli::parse();
+    match dispatch(cli.cmd) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("helixlt-sim: {e}");

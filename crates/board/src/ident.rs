@@ -126,6 +126,13 @@ pub struct IdentDevice {
     pub txns: Vec<IdentTxn>,
     /// Transactions not kept because [`TXNS_MAX`] was reached.
     pub txns_dropped: u64,
+    /// Optional extra `(cmd, addr, response_bytes)` read entries (empty on Helix LT).
+    #[cfg_attr(feature = "snapshot", serde(default))]
+    pub extra_reads: Vec<(u8, u8, Vec<u8>)>,
+    /// When true, accept any address on command `0xB1` not matched above and return zero bytes
+    /// (used by HX Stomp board stand-in; false on Helix LT).
+    #[cfg_attr(feature = "snapshot", serde(default))]
+    pub allow_any_b1: bool,
 }
 
 impl IdentDevice {
@@ -145,6 +152,8 @@ impl IdentDevice {
             txn: None,
             txns: Vec::new(),
             txns_dropped: 0,
+            extra_reads: Vec::new(),
+            allow_any_b1: false,
         }
     }
     // TRLC-LINKS: REQ-SIM-018
@@ -204,7 +213,12 @@ impl IdentDevice {
                 self.data = vec![self.config];
                 true
             }
-            c if c == CMD_SERIAL_SEALED.0 || c == CMD_SERIAL_UNSEALED.0 => true,
+            c if c == CMD_SERIAL_SEALED.0
+                || c == CMD_SERIAL_UNSEALED.0
+                || self.extra_reads.iter().any(|(ec, _, _)| *ec == c) =>
+            {
+                true
+            }
             _ => {
                 self.unsupported(at, None);
                 self.txn_outcome(TxnOutcome::CmdRefused);
@@ -213,14 +227,29 @@ impl IdentDevice {
         }
     }
     // TRLC-LINKS: REQ-SIM-017, REQ-SIM-018
+    /// Data bytes returned for `(c, b)`, or `None` if the address is not modelled.
+    fn lookup_address(&self, c: u8, b: u8) -> Option<Vec<u8>> {
+        if (c, b) == CMD_SERIAL_SEALED || (c, b) == CMD_SERIAL_UNSEALED {
+            return Some(self.serial.to_le_bytes().to_vec());
+        }
+        if let Some((_, _, bytes)) = self
+            .extra_reads
+            .iter()
+            .find(|(ec, ea, _)| *ec == c && *ea == b)
+        {
+            return Some(bytes.clone());
+        }
+        (self.allow_any_b1 && c == CMD_SERIAL_UNSEALED.0).then(|| vec![0u8; 8])
+    }
+    // TRLC-LINKS: REQ-SIM-017, REQ-SIM-018
     /// The address byte after command `c`: the serial locations are acknowledged (the serial
     /// is then read little-endian), any other address is refused and counted.
     fn address_byte(&mut self, at: Ps, c: u8, b: u8) -> bool {
         if let Some(t) = self.txn.as_mut() {
             t.addr.get_or_insert(b);
         }
-        if (c, b) == CMD_SERIAL_SEALED || (c, b) == CMD_SERIAL_UNSEALED {
-            self.data = self.serial.to_le_bytes().to_vec();
+        if let Some(bytes) = self.lookup_address(c, b) {
+            self.data = bytes;
             true
         } else {
             self.unsupported(at, Some(b));

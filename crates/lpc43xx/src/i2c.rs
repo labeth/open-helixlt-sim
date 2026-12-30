@@ -365,6 +365,8 @@ impl I2c {
         let Some(stat) = slave_address_stat(self.own(addr7), read) else {
             return false;
         };
+        self.dat = ((addr7 as u32) << 1) | u32::from(read);
+        self.data_buffer = self.dat;
         self.slave_si(stat);
         true
     }
@@ -378,6 +380,7 @@ impl I2c {
         };
         let aa = self.conset & AA != 0;
         self.dat = b as u32;
+        self.data_buffer = self.dat;
         self.slave_si(if aa { ack } else { nack });
         aa
     }
@@ -472,23 +475,34 @@ const WRITE_REGS: [WriteReg; 7] = [
     (0x01C, I2c::write_mmctrl),
 ];
 
+impl I2c {
+    // TRLC-LINKS: REQ-SIM-008, REQ-SIM-011
+    /// Clock stretching (UM10503 §45.10.4): while SI is set in a slave state (or at 0xA0
+    /// STOP/repeated-START), the hardware holds SCL low until software clears SI.
+    fn is_clock_stretching(&self) -> bool {
+        self.conset & SI != 0 && (self.in_slave() || self.stat == 0xA0)
+    }
+    // TRLC-LINKS: REQ-SIM-008, REQ-SIM-011
+    fn slave_stop(&mut self) -> bool {
+        if self.in_slave() {
+            self.slave_si(0xA0);
+        }
+        true
+    }
+}
+
 // TRLC-LINKS: REQ-SIM-008
 impl I2cTarget for I2c {
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-011
     fn event(&mut self, _at: Ps, ev: I2cEvent, out: &mut u8) -> bool {
-        if self.conset & I2EN == 0 {
+        if self.conset & I2EN == 0 || self.is_clock_stretching() {
             return false;
         }
         match ev {
             I2cEvent::Start { addr7, read } => self.slave_start(addr7, read),
             I2cEvent::Write(b) => self.slave_write(b),
             I2cEvent::Read { ack } => self.slave_read(ack, out),
-            I2cEvent::Stop => {
-                if self.in_slave() {
-                    self.slave_si(0xA0);
-                }
-                true
-            }
+            I2cEvent::Stop => self.slave_stop(),
         }
     }
 }
@@ -645,6 +659,29 @@ mod tests {
         i.write(&a, (0x018, 4), SI);
         assert!(i.event(4, I2cEvent::Read { ack: false }, &mut b));
         assert_eq!((b, i.read(&a, 0x004, 4)), (0x77, 0xC0));
+    }
+
+    // TRLC-LINKS: REQ-SIM-008, REQ-SIM-011
+    #[test]
+    fn slave_clock_stretching_holds_dat() {
+        let mut i = I2c::new(0, Diag::new());
+        let a = Access::m4(0);
+        i.write(&a, (0x00C, 4), 0x42 << 1);
+        i.write(&a, (0x000, 4), I2EN | AA);
+        let mut b = 0u8;
+        assert!(i.event(
+            0,
+            I2cEvent::Start {
+                addr7: 0x42,
+                read: false
+            },
+            &mut b
+        ));
+        i.write(&a, (0x018, 4), SI);
+        assert!(i.event(1, I2cEvent::Write(0x5A), &mut b));
+        // While SI is set, another incoming byte is held off and must not clobber DAT.
+        assert!(!i.event(2, I2cEvent::Write(0x99), &mut b));
+        assert_eq!((i.read(&a, 0x004, 4), i.read(&a, 0x008, 4)), (0x80, 0x5A));
     }
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-011

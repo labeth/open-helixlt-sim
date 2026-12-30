@@ -2566,14 +2566,15 @@ fn stop_state(why: CoreStop, reset_req: bool) -> Option<CoreState> {
     }
 }
 
-/// Host ports by name: the UARTs, SSPs and I2S0 (pins go by their package name).
-const HOST_PORTS: [(&str, Port); 7] = [
+/// Host ports by name: the UARTs, SSPs, I2C0 and I2S0 (pins go by their package name).
+const HOST_PORTS: [(&str, Port); 8] = [
     ("USART0", Port::new(PortKind::Uart, 0)),
     ("UART1", Port::new(PortKind::Uart, 1)),
     ("USART2", Port::new(PortKind::Uart, 2)),
     ("USART3", Port::new(PortKind::Uart, 3)),
     ("SSP0", Port::new(PortKind::Spi, 0)),
     ("SSP1", Port::new(PortKind::Spi, 1)),
+    ("I2C0", Port::new(PortKind::I2c, 0)),
     ("I2S0", I2S0_PORT),
 ];
 
@@ -2706,6 +2707,22 @@ impl<C: ArmCore> Chip for HostChip<C> {
         }
         self.sync_irqs();
         self.emit(io);
+    }
+
+    // TRLC-LINKS: REQ-SIM-017, REQ-SIM-021
+    fn call(&mut self, c: crate::cosim::CallIn<'_>, _io: &mut Io<'_>) -> Response {
+        if c.port.kind == PortKind::I2c {
+            if let Request::I2c(ev) = *c.req {
+                let mut byte = 0u8;
+                let ack = self
+                    .chip
+                    .i2c_slave(c.port.index as usize)
+                    .event(c.at, ev, &mut byte);
+                self.sync_irqs();
+                return Response::I2c { ack, byte };
+            }
+        }
+        Response::None
     }
 
     // TRLC-LINKS: REQ-SIM-021

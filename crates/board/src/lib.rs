@@ -22,6 +22,7 @@ pub mod panel;
 pub mod panel_parts;
 pub mod parts;
 pub mod script;
+pub mod stomp;
 pub mod storage;
 pub mod tracked;
 pub mod wiring;

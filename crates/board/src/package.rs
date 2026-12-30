@@ -325,6 +325,33 @@ impl Package {
     }
 
     // TRLC-LINKS: REQ-SIM-030
+    /// Parse an HX Stomp package file: like [`Package::parse`], but reads the entry count from
+    /// L6IA header word +0x14 and ignores any trailing updater image after the last record.
+    pub fn parse_stomp(file: &[u8]) -> Result<Package, PackageError> {
+        check_form(file)?;
+        let (head, data) = FormChunks::scan(file)?.required()?;
+        Self::parse_archive_stomp(&inflate_checked(head, data)?)
+    }
+
+    // TRLC-LINKS: REQ-SIM-030
+    /// Parse an HX Stomp inflated L6IA archive, stopping after the header's record count so a
+    /// trailing updater image after the records is ignored.
+    pub fn parse_archive_stomp(a: &[u8]) -> Result<Package, PackageError> {
+        if a.get(0..4) != Some(&ARCHIVE_MAGIC[..]) {
+            return Err(PackageError::BadMagic("archive"));
+        }
+        let count = be32(a, 0x14).ok_or(PackageError::Truncated("archive header"))? as usize;
+        let mut o = ARCHIVE_HEADER;
+        let mut records = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (record, next) = parse_record(a, o)?;
+            records.push(record);
+            o = next;
+        }
+        Ok(Package { records })
+    }
+
+    // TRLC-LINKS: REQ-SIM-030
     /// Parse the inflated archive (spec 01 §3, §4).
     pub fn parse_archive(a: &[u8]) -> Result<Package, PackageError> {
         if a.get(0..4) != Some(&ARCHIVE_MAGIC[..]) {
@@ -413,6 +440,32 @@ mod tests {
             Package::parse(&p.write()),
             Err(PackageError::VersionMismatch { .. })
         ));
+    }
+
+    // TRLC-LINKS: REQ-SIM-030
+    #[test]
+    fn parse_stomp_ignores_trailing_updater() {
+        let p = Package {
+            records: vec![rec(0, 2, 32), rec(2, 6, 16)],
+        };
+        let mut archive = Vec::new();
+        archive.extend_from_slice(&ARCHIVE_MAGIC);
+        for v in [2u32, 1, 1, 0x40, 2] {
+            archive.extend_from_slice(&v.to_be_bytes());
+        }
+        for r in &p.records {
+            archive.extend_from_slice(&record_header(r));
+            archive.extend_from_slice(&word_swap(&r.image));
+        }
+        // Append simulated trailing updater bytes after the last L6IA record
+        archive.extend_from_slice(&[0x55u8; 64]);
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut z, &archive).unwrap();
+        let data = z.finish().unwrap();
+        let file = iff_file(&head_body(&archive), &dinf_body(&archive), &data);
+        let q = Package::parse_stomp(&file).unwrap();
+        assert_eq!(q.records.len(), 2);
+        assert_eq!(q.record(2).unwrap().image, p.records[1].image);
     }
 
     // TRLC-LINKS: REQ-SIM-030

@@ -32,66 +32,6 @@
       "value": 3
     },
     {
-      "path": "crates/board/src/host.rs",
-      "function": "HostBus.bad_access",
-      "code": "health.bumpy_road",
-      "value": 2
-    },
-    {
-      "path": "crates/board/src/host.rs",
-      "function": "HostBus.bad_access",
-      "code": "health.complex_conditional",
-      "value": 3
-    },
-    {
-      "path": "crates/board/src/host.rs",
-      "function": "HostBus.bad_access",
-      "code": "health.complex_method",
-      "value": 12
-    },
-    {
-      "path": "crates/board/src/host.rs",
-      "function": "HostBus.peripheral_write",
-      "code": "health.complex_conditional",
-      "value": 3
-    },
-    {
-      "path": "crates/board/src/host.rs",
-      "function": "HostChip.apply_resets",
-      "code": "health.complex_method",
-      "value": 8
-    },
-    {
-      "path": "crates/board/src/host.rs",
-      "function": "HostChip.apply_resets",
-      "code": "health.deep_nesting",
-      "value": 3
-    },
-    {
-      "path": "crates/board/src/host.rs",
-      "function": "HostChip.cores_step",
-      "code": "health.complex_method",
-      "value": 9
-    },
-    {
-      "path": "crates/board/src/host.rs",
-      "function": "HostChip.new",
-      "code": "health.large_method",
-      "value": 53
-    },
-    {
-      "path": "crates/board/src/host.rs",
-      "function": "HostChip.run_core",
-      "code": "health.large_method",
-      "value": 53
-    },
-    {
-      "path": "crates/board/src/host.rs",
-      "function": "HostMem.crosses_wrap",
-      "code": "health.complex_conditional",
-      "value": 3
-    },
-    {
       "path": "crates/board/src/host/dump.rs",
       "function": "HostChip.dump_blocks",
       "code": "health.deep_nesting",

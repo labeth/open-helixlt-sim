@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          path: open-helixlt-sim
+          path: open-helix-sim
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -52,8 +52,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          repository: labeth/open-helixlt-sounds
-          path: open-helixlt-sounds
+          repository: labeth/open-sharc-sounds
+          path: open-sharc-sounds
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -66,32 +66,32 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2
         with:
-          workspaces: open-helixlt-sim -> target
+          workspaces: open-helix-sim -> target
       - name: fmt
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: scripts/lint.sh fmt   # this workspace's own packages only, not sibling path dependencies
       - name: clippy
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: clippy (sharc without default features, no JIT)
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: cargo clippy -p sharc --no-default-features --all-targets -- -D warnings
       - name: ALSA headers (the audio backend, on with --all-features)
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - name: clippy (all features)
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: test
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: cargo test --workspace
       - name: 'test (snapshot files: save, load and continue the board)'
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: cargo test -p board --features snapshot
       - name: 'test (checkpoints: USB/IP exporter state, atomic checkpoint files)'
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: cargo test -p usbip -p helixlt-sim --features usbip/snapshot,helixlt-sim/snapshot
       - name: programs as they are passed on (no directory of the building computer in them)
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: scripts/release.sh
 
   lint:
@@ -102,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          path: open-helixlt-sim
+          path: open-helix-sim
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -117,8 +117,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          repository: labeth/open-helixlt-sounds
-          path: open-helixlt-sounds
+          repository: labeth/open-sharc-sounds
+          path: open-sharc-sounds
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -131,7 +131,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2
         with:
-          workspaces: open-helixlt-sim -> target
+          workspaces: open-helix-sim -> target
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b   # v2
         with:
           tool: cargo-machete@0.9.1,typos@1.40.0
@@ -144,12 +144,12 @@ jobs:
           version: 0.17.8
           args: --version
       - name: ratchet, machete, typos, shellcheck, ruff, actionlint
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         env:
           LINT_STRICT: '1'
         run: scripts/lint.sh ratchet machete typos shell python actions c
       - name: every script and every Rust test is called by a job
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: |
           python3 -c 'import yaml' || python3 -m pip install --user --break-system-packages pyyaml
           python3 scripts/test_reachable.py
@@ -163,7 +163,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          path: open-helixlt-sim
+          path: open-helix-sim
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -178,8 +178,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          repository: labeth/open-helixlt-sounds
-          path: open-helixlt-sounds
+          repository: labeth/open-sharc-sounds
+          path: open-sharc-sounds
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -192,10 +192,10 @@ jobs:
           components: miri, rust-src
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2
         with:
-          workspaces: open-helixlt-sim -> target
+          workspaces: open-helix-sim -> target
           key: miri
       - name: miri
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         env:
           MIRI_TOOLCHAIN: ${{ env.NIGHTLY }}
         run: scripts/miri.sh
@@ -210,7 +210,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          path: open-helixlt-sim
+          path: open-helix-sim
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -225,8 +225,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          repository: labeth/open-helixlt-sounds
-          path: open-helixlt-sounds
+          repository: labeth/open-sharc-sounds
+          path: open-sharc-sounds
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -238,12 +238,12 @@ jobs:
           toolchain: ${{ env.NIGHTLY }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2
         with:
-          workspaces: open-helixlt-sim/fuzz -> target
+          workspaces: open-helix-sim/fuzz -> target
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b   # v2
         with:
           tool: cargo-fuzz@0.13.2
       - name: fuzz (60 s per target)
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         env:
           FUZZ_TOOLCHAIN: ${{ env.NIGHTLY }}
         run: scripts/fuzz.sh 60
@@ -251,7 +251,7 @@ jobs:
         if: failure()
         with:
           name: fuzz-artifacts
-          path: open-helixlt-sim/fuzz/artifacts/
+          path: open-helix-sim/fuzz/artifacts/
 
   coverage:
     # weekly and manual only
@@ -262,7 +262,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          path: open-helixlt-sim
+          path: open-helix-sim
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -277,8 +277,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          repository: labeth/open-helixlt-sounds
-          path: open-helixlt-sounds
+          repository: labeth/open-sharc-sounds
+          path: open-sharc-sounds
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -291,13 +291,13 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2
         with:
-          workspaces: open-helixlt-sim -> target
+          workspaces: open-helix-sim -> target
           key: coverage
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b   # v2
         with:
           tool: cargo-llvm-cov@0.9.2
       - name: coverage
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: |
           scripts/coverage.sh | tee -a "$GITHUB_WORKSPACE/coverage.txt"
           { echo '```'; cat "$GITHUB_WORKSPACE/coverage.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -316,7 +316,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          path: open-helixlt-sim
+          path: open-helix-sim
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -331,8 +331,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          repository: labeth/open-helixlt-sounds
-          path: open-helixlt-sounds
+          repository: labeth/open-sharc-sounds
+          path: open-sharc-sounds
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -353,7 +353,7 @@ jobs:
           go install "github.com/labeth/engineering-model-go/cmd/engkani@$EMG_COMMIT"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: kani
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: scripts/kani.sh --check
 
   deny:
@@ -362,7 +362,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          path: open-helixlt-sim
+          path: open-helix-sim
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -377,8 +377,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          repository: labeth/open-helixlt-sounds
-          path: open-helixlt-sounds
+          repository: labeth/open-sharc-sounds
+          path: open-sharc-sounds
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -392,10 +392,10 @@ jobs:
         with:
           tool: cargo-deny@${{ env.DENY_VERSION }}
       - name: advisories, licences, bans and sources (deny.toml)
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: cargo deny check
       - name: licences of every other workspace (any directory with a tracked Cargo.lock, e.g. fuzz/)
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: |
           for l in $(git ls-files '*/Cargo.lock'); do
             d=$(dirname "$l"); echo "== $d"
@@ -408,7 +408,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          path: open-helixlt-sim
+          path: open-helix-sim
           persist-credentials: false
           fetch-depth: 0   # enghealth check compares with the base revision
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
@@ -424,8 +424,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
-          repository: labeth/open-helixlt-sounds
-          path: open-helixlt-sounds
+          repository: labeth/open-sharc-sounds
+          path: open-sharc-sounds
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
         with:
@@ -462,7 +462,7 @@ jobs:
           {
             echo 'schemaVersion: 3'
             echo 'replacements:'
-            for r in open-helixlt-sim open-sharc-toolchain open-helixlt-sdk open-helixlt-sounds open-helixlt-firmware; do
+            for r in open-helix-sim open-sharc-toolchain open-helixlt-sdk open-sharc-sounds open-helixlt-firmware; do
               echo "- module: github.com/labeth/$r/model@v0"
               echo "  path: ./$r/model"
             done
@@ -472,21 +472,21 @@ jobs:
         # invariant must hold: run mode (quint run, bounded simulation) on each push, run and verify
         # (Apalache, bounded model checking) weekly and on manual dispatch; the evidence
         # model/test-results/quint-formal.json feeds the trace of the next step
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         env:
           QUINT_MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'both' || 'run' }}
           QUINT_CHECK_ARGS: --timeout 90m   # engquint's default overall limit is 30m
         run: scripts/quint.sh check "$QUINT_MODE"
       - name: Validate the model and render the documentation
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: ./model/generate.sh
       - name: Code health at tier product (baseline model/health-baseline.json)
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         run: |
           enghealth baseline write --model model/engmod.yml --check
           enghealth scan --model model/engmod.yml --tier product --fail-on-error --format sarif --out "$RUNNER_TEMP/health.sarif"
       - name: Code health of the changed files against the base revision
-        working-directory: open-helixlt-sim
+        working-directory: open-helix-sim
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -495,5 +495,5 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4   # v5
         with:
           name: model-docs
-          path: open-helixlt-sim/model/generated/
+          path: open-helix-sim/model/generated/
           if-no-files-found: error

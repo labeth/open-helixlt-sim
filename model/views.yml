@@ -64,7 +64,7 @@ views:
   maxDepth: 1
 design:
   id: DESIGN-HELIXLT-SIM
-  title: open-helixlt-sim Architecture
+  title: open-helix-sim Architecture
   functionalGroups:
   - id: FG-SIM-FOUNDATION
     views:

@@ -1,13 +1,13 @@
 schemaVersion: 3
 module:
-  path: github.com/labeth/open-helixlt-sim/model@v0
+  path: github.com/labeth/open-helix-sim/model@v0
   version: v0.1.0
   modelId: helixlt-sim
-  title: open-helixlt-sim engineering model
-  introduction: A deterministic, cycle-approximate simulator of the whole Helix LT hardware - host LPC4350 (Cortex-M4F
-    and Cortex-M0), two ADSP-21469 SHARC DSPs, the panel MCU, eMMC, LCD, converters, controls and the USB device
-    port - written from public manuals and the open-helixlt specifications. It runs the firmware the user supplies,
-    so firmware can be validated here before it touches a unit.
+  title: open-helix-sim engineering model
+  introduction: A deterministic, cycle-approximate simulator of the Helix LT and HX Stomp hardware - host LPC4350
+    (Cortex-M4F and Cortex-M0), two ADSP-21469 SHARC DSPs on Helix LT or one on HX Stomp, the panel MCU (Helix LT),
+    eMMC, LCD, converters, controls and the USB device port - written from public manuals and the open-helixlt
+    specifications. It runs the firmware the user supplies, so firmware can be validated here before it touches a unit.
   kind: system
 documents:
   catalog: [catalog.yml]
@@ -165,6 +165,8 @@ publications:
   - REQ-SIM-064
   - REQ-SIM-065
   - REQ-SIM-066
+  - REQ-SIM-120
+  - REQ-SIM-121
 inferenceHints:
   exclude:
   - target/**

@@ -1,7 +1,7 @@
 # ADSP-21469 register fidelity audit
 
 Scope: every ADSP-21469 I/O processor register that open-helixlt-sdk, open-helixlt-firmware and
-open-helixlt-sounds reference by name in their C, assembly, Rust and linker sources (the
+open-sharc-sounds reference by name in their C, assembly, Rust and linker sources (the
 register-definition crate `adsp2146x-defs` itself excluded), checked in the `adsp2146x` model
 against the ADSP-214xx SHARC Processor Hardware Reference (HWR): width and readable bits, reset
 value, read-only and reserved bits, write-1-to-clear (W1C) and write-1-to-set (W1S) bits, and
@@ -11,7 +11,7 @@ linked images are not covered.
 
 Audit date 2026-11-27, model at the commit that adds this file. "Used by": `sdk` =
 open-helixlt-sdk templates/dsp, `fw` = open-helixlt-firmware dsp/engine and dsp/harness,
-`snd` = open-helixlt-sounds crates (sound-dsp, sound-bench).
+`snd` = open-sharc-sounds crates (sound-dsp, sound-bench).
 
 Reserved bits: HWR A-4 allows either behaviour on read ("the last written value to these bits
 or the reset value"); the model stores them or drops them per register, both conforming.

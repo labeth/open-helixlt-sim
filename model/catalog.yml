@@ -3,12 +3,13 @@ catalog:
   systems:
   - id: SYS-SIMULATOR
     name: simulator
-    definition: 'open-helixlt-sim: a deterministic, cycle-approximate simulator of the whole Helix LT board (host
-      LPC4350 with Cortex-M4F and Cortex-M0, two ADSP-21469 SHARC DSPs, the panel MCU, eMMC, LCD, converters, controls
-      and the USB device port) that runs firmware the user supplies.'
+    definition: 'open-helix-sim: a deterministic, cycle-approximate simulator of the Helix LT and HX Stomp boards
+      (host LPC4350 with Cortex-M4F and Cortex-M0, two ADSP-21469 SHARC DSPs on Helix LT or one on HX Stomp, the
+      panel MCU on Helix LT, eMMC, LCD, converters, controls and the USB device port) that runs firmware the user
+      supplies.'
     aliases:
     - the simulator
-    - open-helixlt-sim
+    - open-helix-sim
   dataTerms:
   - id: TERM-PS
     name: simulated time

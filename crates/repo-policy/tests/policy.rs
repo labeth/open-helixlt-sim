@@ -6,10 +6,10 @@ use std::fs;
 
 /// Sibling repositories checked out next to this one (CI and the local workspace).
 const SIBLINGS: &[&str] = &[
-    "open-helixlt-sim",
+    "open-helix-sim",
     "open-sharc-toolchain",
     "open-helixlt-sdk",
-    "open-helixlt-sounds",
+    "open-sharc-sounds",
     "open-helixlt-firmware",
 ];
 

@@ -1,9 +1,11 @@
 # Architecture
 
-A deterministic, cycle-approximate simulator of the whole Helix LT hardware (per the
-`open-helixlt` specs): host controller (NXP LPC4350: Cortex-M4F + Cortex-M0), two DSPs (ADI
-ADSP-21469 SHARC), panel controller (NXP LPC177x/LPC407x class Cortex-M), eMMC, LCD, converters,
-footswitches/encoders/LEDs, USB device port. It runs firmware the user supplies.
+A deterministic, cycle-approximate simulator of two hardware units — the **Helix LT** (per the
+`open-helixlt` specs) and the **HX Stomp** (single ADSP-21469 DSP, 32 MiB host SDRAM, 15-partition
+eMMC, 320×240 LCD; see `docs/stomp-sim.md`). Both share the host controller (NXP LPC4350:
+Cortex-M4F + Cortex-M0) and SHARC DSP (ADI ADSP-21469); the Helix LT adds a second SHARC DSP and
+separate panel controller (NXP LPC177x/LPC407x class Cortex-M). It runs firmware the user supplies.
+No Helix LT and no HX Stomp was ever compared with this simulator.
 
 ## Crates (`crates/`), one owner each
 
@@ -16,9 +18,9 @@ footswitches/encoders/LEDs, USB device port. It runs firmware the user supplies.
 | `lpc43xx` | LPC4350 peripherals: CGU/CCU/RGU/CREG, SCU, GPIO, UARTs, SSP, GPDMA, timers, RIT, ADC, LCD, SD/MMC + IDMAC, I2S, USB0/USB1 device controller, EMC/SDRAM, SPIFI, boot ROM behaviour (HLE where the ROM is not public) | sim-core, armv7m |
 | `lpc40xx` | panel MCU peripherals: SYSCON, IOCON, GPIO, UART, I2C, timers, ADC, flash + IAP/ISP ROM behaviour (HLE) | sim-core, armv7m |
 | `devices` | off-chip parts: eMMC card (JEDEC), SDRAM/DDR2 arrays, LCD panel → frame buffer, converters/codecs, LED drivers, touch/switch/encoder inputs, expression pedal | sim-core |
-| `board` | Helix LT wiring per the specs: which pin of which chip goes where; reset/clock tree; the co-simulation loop | all above |
+| `board` | Helix LT and HX Stomp (`crates/board/src/stomp/`) board wiring, stand-ins, reset/clock tree, and the co-simulation loop | all above |
 | `usbip` | USB/IP server exposing the simulated device to the PC; test host | sim-core |
-| `helixlt-sim` | CLI: load a package or own images, run, attach audio (WAV in/out, later JACK/PipeWire), USB/IP, screenshots, GDB stubs per core | board, usbip |
+| `helixlt-sim` | CLI: load a package or own images, run Helix LT (`run`) or HX Stomp (`stomp-dsp`, `stomp`), attach audio (WAV in/out, later JACK/PipeWire), USB/IP, screenshots, GDB stubs per core | board, usbip |
 | `tools` | `sharc-dis`, `sharc-as` (assembler: the open toolchain for own DSP code), image/package tools | sharc |
 
 ## Co-simulation

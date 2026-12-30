@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PATH="$PATH:$HOME/.local/bin"
 # Model workspace: the nearest engmod.work.yml above the checkout (or ENGMOD_WORK) maps the sibling models
-# (open-helixlt-sim, open-sharc-toolchain, open-helixlt-sdk) to their checkouts; see the replacements in open-helixlt.work.yml.
+# (open-helix-sim, open-sharc-toolchain, open-helixlt-sdk) to their checkouts; see the replacements in open-helixlt.work.yml.
 out=model/generated
 mkdir -p "$out"
 # The code root is absolute: with --code-root . the engine (v0.14.2) skips the code coverage checks

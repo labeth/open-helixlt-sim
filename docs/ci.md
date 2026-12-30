@@ -15,7 +15,7 @@
 The workspace and the model depend on the sibling repositories, which are public. Every job checks
 them out next to this repository with `actions/checkout`, without a key or another secret:
 `open-sharc-toolchain`, `open-helixlt-sdk`,
-`open-helixlt-sounds`, `open-helixlt-firmware`.
+`open-sharc-sounds`, `open-helixlt-firmware`.
 
 The compiler is checked out at `TOOLCHAIN_REF`, the commit in the firmware's
 `dsp/TOOLCHAIN_PIN`; change both together. Actions of others are named by commit, with the version

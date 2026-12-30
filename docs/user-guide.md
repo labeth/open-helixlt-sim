@@ -13,12 +13,14 @@ How to build and run your own firmware in the simulator, debug it, and feed it a
 
 ## 1. What the simulator is for
 
-The simulator models the Helix LT hardware from the chips' public manuals and the open-helixlt
-board specifications: the host controller (LPC4350, Cortex-M4F + Cortex-M0), the two DSPs
-(ADSP-21469 SHARC), the panel controller, eMMC, LCD, converters, controls and the USB device
-port. It runs whatever firmware you give it, deterministically: the same firmware, inputs and
-configuration give bit-identical results. The aim is a model close enough to find faults
-before a unit does; it cannot show that there are none.
+The simulator models two units — the **Helix LT** (from the chips' public manuals and the
+`open-helixlt` board specifications) and the **HX Stomp** (single ADSP-21469 DSP, 32 MiB SDRAM,
+15-partition eMMC, 320×240 LCD; see `docs/stomp-sim.md`). Both share the NXP LPC4350 host
+controller (Cortex-M4F + Cortex-M0) and ADI ADSP-21469 SHARC DSP; the Helix LT adds a second
+ADSP-21469 and a separate panel controller. It runs whatever firmware you give it, deterministically:
+the same firmware, inputs and configuration give bit-identical results. The aim is a model close
+enough to find faults before a unit does; it cannot show that there are none. No Helix LT and no
+HX Stomp was ever compared with this simulator.
 
 What it guarantees and what it does not:
 
@@ -35,8 +37,8 @@ What it guarantees and what it does not:
 Requirements: Rust stable (`rustup`), a Linux PC. Optional: `usbip` tools for USB, `gdb-multiarch`.
 
 ```sh
-git clone <this repository> open-helixlt-sim
-cd open-helixlt-sim
+git clone <this repository> open-helix-sim
+cd open-helix-sim
 cargo build --release
 cargo test
 ```
@@ -54,7 +56,16 @@ helixlt-sim mkemmc PACKAGE.hxf -o emmc.img        # factory eMMC image from a pa
 helixlt-sim run [--package X.hxf | --emmc emmc.img] [--host host.elf|host.img] [--m0 m0.elf] \
                 [--panel panel.bin] [--dsp both.ldr | --dsp1 a.ldr --dsp2 b.ldr] \
                 [--time 2s | --forever] [--inputs script.txt] [--quantum-us 1] [-v]
+helixlt-sim stomp-dsp [--package STOMP.hxf | --ldr e2.ldr] [--elf prog.elf] \
+                      [--dai-in PIN=in.wav] [--dai-out PIN=out.wav] [--time 40ms] [-v]
+helixlt-sim stomp [--package STOMP.hxf] [--ram-plan DIR] [--host host.elf] \
+                  [--panel TIME:ACTION] [--dai-sine PIN:SLOT=HZ:AMP] [--dai-out PIN=out.wav] \
+                  [--lcd-png shot.png] [--time 7s] [-v]
 ```
+
+For the HX Stomp subcommands (`stomp-dsp` for Stage a DSP-only and `stomp` for Stages b and c full
+board), active stand-ins and every `UNKNOWN` / `UNVERIFIED` hardware detail are documented in
+`docs/stomp-sim.md` and printed at startup. No HX Stomp unit was ever compared with this simulator.
 
 | what you have | how |
 |---|---|

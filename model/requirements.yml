@@ -1260,3 +1260,34 @@ requirements:
   - FU-SHARC
   verificationMethods: *id002
   verificationCriteria: 'Round-trip tests: assemble every manual example, disassemble, reassemble to the same words.'
+- id: REQ-SIM-120
+  title: HX Stomp board configuration
+  text: The simulator shall provide an HX Stomp board configuration wiring a single ADSP-21469 DSP, 32 MiB host
+    SDRAM, the 15-partition eMMC layout and named stand-ins for unmodelled parts without altering Helix LT behaviour.
+  status: implemented
+  realizes:
+  - CAP-SIM-USER-FIRMWARE
+  category: functional
+  appliesTo:
+  - FU-BOARD
+  verificationMethods: *id002
+  verificationCriteria: Unit tests verify single-DSP wiring without DSP2 or panel MCU, 32 MiB SDRAM, 15-partition
+    eMMC layout, trailing-updater package parsing, Stage (a) SPI-slave boot and DAI audio pass-through, and
+    Stage (b) LPC4350 SSP0 boot of the single DSP; all Helix LT tests pass unchanged.
+  notes: 'No HX Stomp unit has been compared with this model; unverified board wiring is configurable and
+    documented in docs/stomp-sim.md. AI-drafted; not approved by the owner. AI approved: ai-agent 2026-12-30.'
+- id: REQ-SIM-121
+  title: HX Stomp command-line modes
+  text: The simulator shall provide stomp-dsp and stomp command-line subcommands that run the HX Stomp DSP-only
+    or full board with user-supplied packages, RAM-run plans or own images while listing every active stand-in.
+  status: implemented
+  realizes:
+  - CAP-SIM-USER-FIRMWARE
+  - CAP-SIM-OBSERVABILITY
+  category: functional
+  appliesTo:
+  - FU-CLI
+  verificationMethods: *id002
+  verificationCriteria: Unit tests verify CLI option parsing (panel specs, DAI clocks, RAM-plan manifest parsing)
+    and stomp-dsp/stomp runs print all active stand-ins.
+  notes: 'AI-drafted; not approved by the owner. AI approved: ai-agent 2026-12-30.'

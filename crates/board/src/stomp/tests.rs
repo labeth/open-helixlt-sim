@@ -294,12 +294,12 @@ fn pack_stage_b_sram(
     init_pairs: &[(u32, u32)],
     wire_frames: &[u16],
 ) -> Vec<u8> {
-    let (insns, lits) = code;
+    let (insns, literals) = code;
     let mut sram = vec![0u8; 0x200 + wire_frames.len() * 2];
     for (i, hw) in insns.iter().enumerate() {
         sram[i * 2..i * 2 + 2].copy_from_slice(&hw.to_le_bytes());
     }
-    for (i, w) in lits.iter().enumerate() {
+    for (i, w) in literals.iter().enumerate() {
         sram[0x80 + i * 4..0x84 + i * 4].copy_from_slice(&w.to_le_bytes());
     }
     for (i, (a, v)) in init_pairs.iter().enumerate() {
@@ -317,7 +317,7 @@ fn build_stage_b_m4_image(wire_frames: &[u16]) -> (LoadImage, u32) {
     let (init_pairs, cs, rdy) = ssp0_init_table();
     let (code_base, marker_addr, frames_addr) = (0x1000_0000u32, 0x1000_01FCu32, 0x1000_0200u32);
     let lit_base = code_base + 0x80;
-    let lits: [u32; 12] = [
+    let literals: [u32; 12] = [
         0x1000_0100,
         2_000,
         0x400F_6280 + 4 * cs.port as u32,
@@ -339,7 +339,7 @@ fn build_stage_b_m4_image(wire_frames: &[u16]) -> (LoadImage, u32) {
     emit.emit_init_and_delay();
     emit.emit_ssp0_stream();
     emit.emit_wait_ready_and_halt();
-    let sram = pack_stage_b_sram((&emit.insns, &lits), &init_pairs, wire_frames);
+    let sram = pack_stage_b_sram((&emit.insns, &literals), &init_pairs, wire_frames);
     let img = LoadImage {
         segments: vec![Segment {
             addr: code_base,

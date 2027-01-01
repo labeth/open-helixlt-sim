@@ -27,7 +27,7 @@ behaviour cites its page in the code. Ambiguities: `docs/open-questions.md` ("sh
 | latency | one-instruction effect latency of MODE1/2, MMASK, IRPTL, IMASK, IMASKP, LIRPTL, ASTAT, STKY, FLAGS, SYSCTL; PCSTKP | PGR tables A-10, A-11 |
 | interrupts | IRPTL/LIRPTL/IMASK/IMASKP, IRPTEN, NESTM, IVT RAM/ROM (IIVT), status push with MMASK (for IRQ/timer; for every interrupt of a SHARC+ but EMUI and RSTI, PRM 4-9, 4-73), latch clearing in service, level and one-shot requests, IRQ0-2 edge/level (MODE2, SYSCTL IRQxEN), interrupts recognized in delay slots served after them, boot idle | PGR 4-26..4-43, app. B, HWR 24-25 |
 | timer | TCOUNT/TPERIOD, TMZHI+TMZLI | PGR ch. 5 |
-| core IOP | SYSCTL, BRKCTL, breakpoint/emulation register storage | PGR table A-19 |
+| core IOP | SYSCTL, BRKCTL, breakpoint/emulation register storage; SHARC+: CMMR_SYSCTL (IMDWBLK0-3, IIVT, EIVT; the other bits are kept and reported, open question #sp-sysctl) | PGR table A-19, PRM table 30-8 |
 
 ## Cycle model and accuracy per instruction class
 
@@ -212,7 +212,7 @@ Each distinct violation is recorded in `Sharc::violations`, reported once (`Core
 - `SHARC_JIT=1` enables the JIT in new cores.
 - `SHARC_SLOW=1` forces the reference interpreter, for bisecting.
 - `SHARC_STATS=1` prints each core's instruction count, host time in `run` and tier statistics when it is dropped, and its fetch-block conflict stalls (DM access to the code's block, open question #fetch-block) by instruction address, top 30.
-- `SHARC_SAME_WORD=1` reports, once per place, each instruction whose DM and PM accesses met in one word and of which at least one stored (`Sharc::watch_same_word`), and says at the end how many places there were and how many instructions were judged. DM is complete before PM (PGR 4-110). In SIMD each bus moves two words, and one of them is enough. A load and a store to one word give another result with the other order, so such a place deserves a look.
+- `SHARC_SAME_WORD=1` reports, once per place, each instruction whose DM and PM accesses met in one word and of which at least one stored (`Sharc::watch_same_word`), and says at the end how many places there were and how many instructions were judged. DM is complete before PM (PGR 7-20). In SIMD each bus moves two words, and one of them is enough. A load and a store to one word give another result with the other order, so such a place deserves a look.
 - `SHARC_NO_SKIP=1` turns off the poll and delay-loop fast-forward (bisecting).
 - `SHARC_RUNLOG=prefix` and `SHARC_RUNLOG_FINE=from-to` write the lockstep state logs (see above).
 - `SHARC_JIT_PROF=1` lists, when the core is dropped, the computes compiled code hands to the interpreter and the instructions that take the general path.
@@ -233,9 +233,14 @@ Each distinct violation is recorded in `Sharc::violations`, reported once (`Core
   width, IIVT set, entry point), with `DebugInfo` (symbols, DWARF lines).
 - `debug::Debugger`: breakpoints by file:line, function, address; step instruction/line/over/
   out; call stack of the sharc-cc ABI; registers (PEx, PEy, MR, DAG, sequencer, status);
-  memory by view and width; disassembly with symbols.
+  memory by view and width; disassembly with symbols. `load_program` runs an executable on the
+  processor its ELF `e_flags` name (or `setup.cpu`); `load_elf` uses the core as it is.
+- `memview`: memory by address view on both processors: native 40-bit data (sections of that
+  width, blocks with IMDW), ADSP-2156x byte addresses, L2/L3 instruction views, SEC0 and DMC0
+  registers.
 - `dap`: Debug Adapter Protocol server (VS Code etc.), one session per core (`DapTarget`).
-- `gdb`: GDB remote protocol stub (custom target description, see module docs).
+- `gdb`: GDB remote protocol stub (custom target description, see module docs); its memory
+  packets know the ADSP-2146x views only (no byte addresses, no 40-bit data).
 - `profile::Profiler`: cycles per function, source line, hardware loop, stall breakdown,
   folded stacks (flame graphs), DSP load per audio block. Calls: CALL, CJUMP, and a delayed
   JUMP whose delay slots store PC (the ABI's indirect call).
@@ -248,7 +253,7 @@ Each distinct violation is recorded in `Sharc::violations`, reported once (`Core
   drift). A pass with an interrupt or idle time, or longer than the kept events (4096
   instructions), is not skipped while tracing. Test: `tests/poll_skip.rs`
   `traced_poll_loop_skips_with_the_same_profile` (identical profile to `SHARC_NO_SKIP`).
-- `tools/sharc-dbg`: CLI debugger, `--dap-stdio`, `--dap-port N`, `--profile --folded FILE`.
+- `sharc-dbg` (crates/sharc-tools): CLI debugger for both processors (`-mcpu=`), `--dap-stdio`, `--dap-port N`, `--profile --folded FILE`.
 
 ## API
 

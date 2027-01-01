@@ -10,8 +10,11 @@
 use crate::exec::Sharc;
 use crate::mem::{self, Space, Width};
 use crate::regs::sysctl;
+use sharc_isa::target::Cpu;
 pub use sharc_obj::debug::DebugInfo;
 use sharc_obj::Object;
+
+pub mod dxe;
 
 // TRLC-LINKS: REQ-SIM-030
 /// Place every allocated section of `o` in memory. Returns the number of words written.
@@ -76,12 +79,50 @@ fn write_word(sim: &mut Sharc, (a, w): (u32, Width), v: u64) -> bool {
 
 // TRLC-LINKS: REQ-SIM-030
 /// Load an executable: place its sections, select the internal-RAM IVT (SYSCTL.IIVT, PGR
-/// 7-27) and start at the entry point. Returns its debug information.
+/// 7-27; PRM table 30-8) and start at the entry point. Returns its debug information.
 pub fn load_elf(sim: &mut Sharc, bytes: &[u8]) -> Result<DebugInfo, String> {
-    let o = Object::parse(bytes).map_err(|e| format!("{e:?}"))?;
-    load_object(sim, &o)?;
-    start(sim, &o);
-    DebugInfo::from_object(&o)
+    if bytes.get(18..20) == Some(&[0x85, 0]) {
+        return dxe::load(sim, bytes, &dxe::Options::default());
+    }
+    load_parsed(sim, &parse(bytes)?)
+}
+
+// TRLC-LINKS: REQ-SIM-030
+/// Parse an executable.
+pub fn parse(bytes: &[u8]) -> Result<Object, String> {
+    if bytes.get(18..20) == Some(&[0x85, 0]) {
+        return dxe::parse(bytes, &dxe::Options::default());
+    }
+    Object::parse(bytes).map_err(|e| format!("{e:?}"))
+}
+
+// TRLC-LINKS: REQ-SIM-030
+/// The chip an executable was linked for (the processor family in the ELF `e_flags`); `None`
+/// when it names none this simulator supports.
+pub fn chip_of(o: &Object) -> Option<sharc_chip::Chip> {
+    sharc_chip::Chip::from_elf_flags(o.flags)
+}
+
+// TRLC-LINKS: REQ-SIM-030
+/// The processor an executable was linked for (the processor family in the ELF `e_flags`, which
+/// `-mcpu=` of the toolchain sets); `None` when it names none this simulator has.
+pub fn cpu_of(o: &Object) -> Option<Cpu> {
+    Cpu::from_elf_flags(o.flags)
+}
+
+// TRLC-LINKS: REQ-SIM-030
+/// [`load_elf`] of a parsed executable. The core is used as it is: an error names the two
+/// processors when `o` was linked for another one (`debug::Debugger::load_program` chooses the
+/// core from the executable).
+pub fn load_parsed(sim: &mut Sharc, o: &Object) -> Result<DebugInfo, String> {
+    load_object(sim, o).map_err(|e| match chip_of(o) {
+        Some(c) if c != sim.chip() => {
+            format!("{e} (linked for {c}, loaded on an {} core)", sim.chip())
+        }
+        _ => e,
+    })?;
+    start(sim, o);
+    DebugInfo::from_object(o)
 }
 
 // TRLC-LINKS: REQ-SIM-030

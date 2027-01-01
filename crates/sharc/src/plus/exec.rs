@@ -11,9 +11,10 @@
 //! byte-space accesses of I0/I8 (table 6-2: the address is reversed after the space test, the
 //! modifier and length scale down), B2W/W2B (table 6-4), MODIFY `(sw)`/`(nw)` scaling (table
 //! 6-2), the ILAD interrupt for the accesses of table 6-12, system MMRs in byte space
-//! (`plus_sys`), SYNC, exclusive accesses as plain ones. Not modelled, reported once each
-//! (`CoreSide::report`): the unaligned-access interrupt IICDI (table 6-13), 40-bit sub-word
-//! (`(bw)`/`(sw)`) accesses in byte space (table 6-3 rows 3-6).
+//! (`plus_sys`), the core MMR CMMR_SYSCTL (`plus_sys`), SYNC, exclusive accesses as plain ones.
+//! Not modelled, reported once each (`CoreSide::report`): the unaligned-access interrupt IICDI
+//! (table 6-13), sub-word (`(bw)`/`(sw)`) accesses in byte space to a 40-bit block (table 6-3
+//! rows 3-6).
 
 use super::*;
 use crate::core::DagStep;
@@ -149,19 +150,23 @@ struct PointerConv {
 
 impl Sharc {
     // TRLC-LINKS: REQ-SIM-008
-    /// Select the processor the core models. The ADSP-2146x is the default; a SHARC+ core runs
-    /// in the step tier only (the fast and JIT tiers are built for the 2146x pipeline).
-    pub fn set_cpu(&mut self, cpu: Cpu) {
-        let plus = cpu.core() == target::Core::SharcPlus;
-        self.plus = plus.then(|| Box::new(PlusState::new(cpu)));
+    /// Select the processor the core models via [`sharc_chip::Chip`].
+    /// Classic 5-stage cores run all tiers; SHARC+ runs in the reference interpreter tier.
+    pub fn set_chip(&mut self, chip: sharc_chip::Chip) {
+        let plus = chip.is_plus();
+        if self.core.chip != chip {
+            self.flush_code();
+            self.core.icache = Default::default();
+        }
+        self.core.chip = chip;
+        self.side.mem.chip = chip;
+        self.plus = plus.then(|| Box::new(PlusState::new(Cpu::Adsp2156x)));
         if plus {
             self.slow_only = true;
             self.jit = false;
-        }
-        self.core.plus_ivt = plus;
-        self.side.mem.plus_layout = plus;
-        if plus && self.side.ext.is_none() {
-            self.side.ext = Some(Box::new(sysmem::SysMem::default()));
+            if self.side.ext.is_none() {
+                self.side.ext = Some(Box::new(sysmem::SysMem::default()));
+            }
         }
         self.cache.clear();
         self.dcache.iter_mut().for_each(|e| *e = None);
@@ -169,8 +174,30 @@ impl Sharc {
 
     // TRLC-LINKS: REQ-SIM-002
     /// The processor the core models.
+    #[inline]
+    pub fn chip(&self) -> sharc_chip::Chip {
+        self.core.chip
+    }
+
+    // TRLC-LINKS: REQ-SIM-008
+    /// Select the processor from a toolchain [`Cpu`]. Resolves via the ELF family code so this
+    /// works identically with both the 2-variant and 4-variant `sharc-isa` `Cpu` enums.
+    pub fn set_cpu(&mut self, cpu: Cpu) {
+        let chip = sharc_chip::Chip::from_elf_flags(cpu.elf_family())
+            .unwrap_or(sharc_chip::Chip::Adsp21469);
+        self.set_chip(chip);
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// The toolchain [`Cpu`] corresponding to the selected chip.
     pub fn cpu(&self) -> Cpu {
-        self.plus.as_ref().map_or(Cpu::Adsp2146x, |p| p.cpu)
+        Cpu::from_elf_flags(self.core.chip.spec().elf_family).unwrap_or_else(|| {
+            if self.core.chip.is_plus() {
+                Cpu::Adsp2156x
+            } else {
+                Cpu::Adsp2146x
+            }
+        })
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -214,6 +241,11 @@ impl Sharc {
     ) -> Option<Result<(), MemErr>> {
         let mm = self.plus.as_ref()?.ext.mem;
         let a = PlusAddr::of(&self.core, pm.mv);
+        let at = self.move_address(pm.mv);
+        if at.0 == ext::SYSCTL && !self.in_byte_space(a) {
+            self.sysctl_move(&pm, at, out);
+            return Some(Ok(()));
+        }
         if ext::is_cmmr(a.base) {
             return Some(self.cmmr_move(&pm, out));
         }
@@ -222,14 +254,25 @@ impl Sharc {
             return self.word_space_move(&pm, a, mm);
         }
         let acc = self.byte_acc(&pm, a, mm);
-        if acc.wide && mm.sub.is_some() {
-            self.side.report(
-                "40-bit (bw)/(sw) access in byte space (PRM table 6-3): not modelled".into(),
-            );
+        if self.skip_imdw_subword(mm, &acc) {
             return Some(Ok(()));
         }
         self.charge_byte(&acc);
         Some(self.byte_move(&acc, out, bus))
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// 40-bit `(bw)`/`(sw)` access in byte space (PRM table 6-3): not modelled.
+    fn skip_imdw_subword(&mut self, mm: MemMod, acc: &ByteAcc) -> bool {
+        if !(mm.sub.is_some() && self.imdw_byte(acc.lane().addr)) {
+            return false;
+        }
+        if acc.ex || acc.pey {
+            self.side.report(
+                "40-bit (bw)/(sw) access in byte space (PRM table 6-3): not modelled".into(),
+            );
+        }
+        true
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -259,7 +302,7 @@ impl Sharc {
     /// The byte-space access of a move (PRM table 6-2).
     fn byte_acc<'a>(&self, pm: &PlusMove<'a>, a: PlusAddr, mm: MemMod) -> ByteAcc<'a> {
         let size = size_of(mm, pm.mv.lw);
-        ByteAcc {
+        let mut acc = ByteAcc {
             mv: pm.mv,
             a,
             size,
@@ -268,8 +311,15 @@ impl Sharc {
             // long words override SIMD (as in the other spaces, table 6-13 note 2)
             pey: pm.simd && pm.ey && size != Size::Long,
             bitrev: self.bitrev_on(a.ireg),
-            wide: size == Size::Word && self.wide_reg(pm.mv, a.base),
-        }
+            wide: false,
+        };
+        let at = acc.lane().addr;
+        acc.wide = size == Size::Word && self.wide_reg(pm.mv, a.base, at);
+        // "SIMD accesses to bank with the IMDW bit set results only in the explicit access
+        // occurring irrespective of the size of the access" (PRM 7-8 item 6). A sub-word one is
+        // left to `plus_move`, which reports it
+        acc.pey &= mm.sub.is_some() || !self.imdw_byte(at);
+        acc
     }
 
     // TRLC-LINKS: REQ-SIM-106, REQ-SIM-104
@@ -299,12 +349,32 @@ impl Sharc {
     }
 
     // TRLC-LINKS: REQ-SIM-103
-    /// Whether the move's register makes a normal-word access 40-bit: PX, or a data register
-    /// in a block with IMDW (the block of the byte address's normal word).
-    fn wide_reg(&self, mv: &Move, byte: u32) -> bool {
+    /// Whether byte address `a` lies in an L1 block with IMDW (the block of its normal word).
+    fn imdw_byte(&self, a: u32) -> bool {
+        bytes::word_of(a).is_some_and(|(w, _)| self.imdw_nw(w))
+    }
+
+    // TRLC-LINKS: REQ-SIM-103
+    /// Whether `w` is a normal-word address in an L1 block with IMDW.
+    fn imdw_nw(&self, w: u32) -> bool {
+        mem::space(w) == Space::Nw && self.core.imdw(w)
+    }
+
+    // TRLC-LINKS: REQ-SIM-103
+    /// Whether a SIMD access at `addr` of a SHARC+ core makes no implicit access: a normal
+    /// word in a block with IMDW, whatever the register (PRM 6-22).
+    pub(super) fn plus_explicit_only(&self, addr: u32) -> bool {
+        self.plus.is_some() && self.imdw_nw(addr)
+    }
+
+    // TRLC-LINKS: REQ-SIM-103
+    /// Whether the move's register makes a normal-word access 40-bit: PX (index `base`), or a
+    /// data register in a block with IMDW (the block of the byte address `at` accessed).
+    fn wide_reg(&self, mv: &Move, base: u32, at: u32) -> bool {
         let MoveReg::Reg(u) = mv.reg else {
             return false;
         };
+        let byte = if u == Ureg::PX { base } else { at };
         let w = bytes::word_of(byte).map_or(0, |w| w.0);
         self.core.width_for(Some(u), w, false) == Width::W48
     }
@@ -321,8 +391,8 @@ impl Sharc {
     }
 
     // TRLC-LINKS: REQ-SIM-002
-    /// A move to or from a core MMR (`plus::ext`): SHBTB_CFG and SHL1C_CFG are kept, others
-    /// read 0 (reported).
+    /// A move to or from a core MMR other than CMMR_SYSCTL (`plus::ext`): SHBTB_CFG and
+    /// SHL1C_CFG are kept, others read 0 (reported).
     fn cmmr_move(&mut self, pm: &PlusMove, out: &mut MoveOut) -> Result<(), MemErr> {
         let a = PlusAddr::of(&self.core, pm.mv).base;
         if !pm.ex {
@@ -334,13 +404,19 @@ impl Sharc {
                 .report(format!("core MMR {a:#x}: not modelled (reads 0)"));
         }
         if pm.mv.write {
-            let v = self.store_value(pm.mv.reg, Width::W32) as u32;
+            let v = self.store32(pm.mv.reg);
             self.set_cmmr(a, v);
         } else if let MoveReg::Reg(u) = pm.mv.reg {
             let v = self.cmmr_value(a);
             out.regw.push_load(self.load_value(u, Width::W32, v as u64));
         }
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// The 32 bits a move of `r` stores.
+    pub(super) fn store32(&self, r: MoveReg) -> u32 {
+        self.store_value(r, Width::W32) as u32
     }
 
     // TRLC-LINKS: REQ-SIM-002, REQ-SIM-105
@@ -378,7 +454,7 @@ impl Sharc {
         if let Some(p) = self.plus.as_mut() {
             let cfg = p.shbtb_cfg;
             if cfg & ext::BTB_INVAL != 0 {
-                p.btb = crate::plus::btb::Btb::default();
+                p.btb = sharc_isa::btb::Btb::new(&sharc_isa::machine::SharcPlus);
             }
             p.btb.enabled = cfg & ext::BTB_DIS == 0;
         }
@@ -452,7 +528,10 @@ impl Sharc {
             self.lane_access(&la, regw, bus)?;
         }
         let comp = match acc.mv.reg {
-            MoveReg::Reg(u) => u.complement().map(MoveReg::Reg),
+            MoveReg::Reg(u) => u
+                .complement()
+                .or_else(|| (acc.mv.write && u.is_dag()).then_some(u))
+                .map(MoveReg::Reg),
             imm => Some(imm),
         };
         if let (true, Some(r)) = (acc.pey, comp) {

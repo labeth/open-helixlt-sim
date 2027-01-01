@@ -144,9 +144,136 @@ impl ExtMem for Ddr2X16 {
     }
 }
 
+/// Sparse x16 SDR SDRAM backing store parameterized by the chip's bank window and fetch limits
+/// (2137x HWR 3-62..65, 214xx HWR ch. 4). Storage and packing match x16 DDR2.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub struct SdramX16 {
+    words: std::ops::Range<u32>,
+    bank_window: u32,
+    fetch_limit: u32,
+    has_visa: bool,
+    storage: Ddr2X16,
+}
+
+/// Alias kept for existing ADSP-21371 callers.
+pub type Sdram21371 = SdramX16;
+
+impl Default for SdramX16 {
+    // TRLC-LINKS: REQ-SIM-018
+    fn default() -> Self {
+        Self::for_chip(sharc_chip::Chip::Adsp21371)
+    }
+}
+
+impl SdramX16 {
+    // TRLC-LINKS: REQ-SIM-018
+    /// Populate all four external banks according to `chip`'s description.
+    pub fn for_chip(chip: sharc_chip::Chip) -> Self {
+        Self::with_range(chip, 0x0020_0000..0x1000_0000)
+    }
+
+    // TRLC-LINKS: REQ-SIM-018
+    /// Restrict populated normal-word addresses to `words` within `chip`'s bank windows.
+    pub fn with_range(chip: sharc_chip::Chip, words: std::ops::Range<u32>) -> Self {
+        let spec = chip.spec();
+        Self {
+            words,
+            bank_window: spec.ext_mem.bank_window,
+            fetch_limit: spec.mem.ext_fetch_limit,
+            has_visa: spec.isa.has_visa,
+            storage: Ddr2X16::default(),
+        }
+    }
+
+    // TRLC-LINKS: REQ-SIM-018
+    /// Construct an ADSP-21371 SDRAM array restricted to `words`.
+    pub fn new(words: std::ops::Range<u32>) -> Self {
+        Self::with_range(sharc_chip::Chip::Adsp21371, words)
+    }
+
+    // TRLC-LINKS: REQ-SIM-018
+    fn mapped(&self, addr: u32, w: Width) -> bool {
+        if !(0x0020_0000..0x1000_0000).contains(&addr) || w == Width::W64 {
+            return false;
+        }
+        self.populated(Ddr2X16::span(addr, w))
+    }
+
+    // TRLC-LINKS: REQ-SIM-018
+    /// Whether the `count` units from `first` are all in populated memory of a bank window.
+    fn populated(&self, (first, count): (u32, u32)) -> bool {
+        [first / 2, (first + count - 1) / 2]
+            .into_iter()
+            .all(|word| self.words.contains(&word) && (word & 0x03ff_ffff) < self.bank_window)
+    }
+}
+
+impl ExtMem for SdramX16 {
+    // TRLC-LINKS: REQ-SIM-018
+    fn read(&mut self, addr: u32, w: Width) -> Option<u64> {
+        if !self.mapped(addr, w) {
+            return None;
+        }
+        self.storage.read(addr, w)
+    }
+    // TRLC-LINKS: REQ-SIM-018
+    fn write(&mut self, addr: u32, w: Width, v: u64) -> bool {
+        self.mapped(addr, w) && self.storage.write(addr, w, v)
+    }
+    // TRLC-LINKS: REQ-SIM-018
+    fn fetch(&mut self, addr: u32, visa: bool) -> Option<u64> {
+        let units = if visa {
+            (addr, 3)
+        } else {
+            Ddr2X16::span(addr, Width::W48)
+        };
+        let allowed = (0x0020_0000..self.fetch_limit).contains(&addr) && (self.has_visa || !visa);
+        if !allowed || !self.populated(units) {
+            return None;
+        }
+        self.storage.fetch(addr, visa)
+    }
+    // TRLC-LINKS: REQ-SIM-018
+    fn code_gen(&self) -> Option<u64> {
+        self.storage.code_gen()
+    }
+    // TRLC-LINKS: REQ-SIM-018
+    fn mark_code(&mut self, addr: u32, visa: bool, size: u32) {
+        self.storage.mark_code(addr, visa, size);
+    }
+    // TRLC-LINKS: REQ-SIM-018
+    #[cfg(feature = "snapshot")]
+    fn snapshot_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+    // TRLC-LINKS: REQ-SIM-018
+    fn box_clone(&self) -> Box<dyn ExtMem> {
+        Box::new(self.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sdram_bank_limits_and_instruction_packing() {
+        let mut m = Sdram21371::default();
+        assert!(m.write(0x30_0000, Width::W32, 0x1122_3344));
+        assert!(m.write(0x30_0001, Width::W32, 0x5566_7788));
+        assert_eq!(m.fetch(0x20_0000, false), Some(0x7788_1122_3344));
+        assert_eq!(m.fetch(0x20_0000, true), None);
+        for bank in 0..4 {
+            let end = (bank << 26) + 0xff_ffff;
+            assert!(m.write(end, Width::W32, 123));
+            assert!(!m.write(end + 1, Width::W32, 124));
+        }
+        let mut ms1 = Sdram21371::new(0x0400_0000..0x0440_0000);
+        assert!(ms1.write(0x043f_ffff, Width::W32, 7));
+        assert!(!ms1.write(0x0440_0000, Width::W32, 8));
+        assert_eq!(ms1.fetch(0x0400_0000, false), None);
+    }
 
     // TRLC-LINKS: REQ-SIM-018
     /// Data word A is units 2A (low) and 2A+1; a VISA fetch at S = 2A reads the high-order

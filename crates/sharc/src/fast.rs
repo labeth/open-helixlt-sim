@@ -555,7 +555,7 @@ impl JitKey {
     /// stalls and saturation and rounding mode, and no register guarded that is not guarded now.
     fn fits(&self, c: &crate::jit::Compiled) -> bool {
         let s = &self.spec;
-        let same = (c.n, c.end, c.simd, c.plus, c.tag) == (self.n, s.end, s.simd, s.plus, self.tag);
+        let same = (c.n, c.end, c.simd, c.chip, c.tag) == (self.n, s.end, s.simd, s.chip, self.tag);
         let mode = c.mode.alusat == s.mode.alusat && c.mode.rnd == s.mode.rnd;
         same && c.lce == s.lce && mode && c.guards & !s.guards == 0
     }
@@ -716,12 +716,16 @@ struct BlockRun {
     cbuf: bool,
     simd: bool,
     imdw: u8,
-    /// ADSP-2156x memory layout (`InternalMem::plus_layout`).
-    plus: bool,
+    /// Processor whose SRAM bounds govern `nw_ok`.
+    chip: sharc_chip::Chip,
     irptl0: u32,
     lirptl0: u32,
     gen0: u64,
+    /// The external memory's code generation when its code was decoded.
     xgen0: Option<u64>,
+    /// The code of the innermost loop: a store to it takes the general path, which knows what
+    /// the pipeline has fetched (`Sharc::loop_fetches`).
+    lcode: Option<mem::CodeSpan>,
     pc0: u32,
     xcode: bool,
     no_jit: bool,
@@ -744,7 +748,7 @@ impl BlockRun {
     // TRLC-LINKS: REQ-SIM-002
     /// RAM normal-word address not in an IMDW block.
     fn nw_ok(&self, a: u32) -> bool {
-        match InternalMem::nw32(a, self.plus) {
+        match InternalMem::nw32_for(a, self.chip) {
             Some((b, _)) => self.imdw >> b & 1 == 0,
             None => false,
         }
@@ -765,13 +769,23 @@ impl BlockRun {
     }
 
     // TRLC-LINKS: REQ-SIM-002
+    /// Whether an `XMove` of `reg` in SIMD also accesses `addr + 1` in PEy.
+    #[inline]
+    fn xmove_has_y(simd: bool, reg: Ureg, write: bool) -> bool {
+        if !simd {
+            return false;
+        }
+        reg.is_dreg() || (write && reg.is_dag())
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
     /// An `XMove` access of `reg` at `a` the block tier serves.
-    fn xmove_ok(&self, a: u32, reg: Ureg) -> bool {
+    fn xmove_ok(&self, a: u32, reg: Ureg, write: bool) -> bool {
         if self.ext_ok(a) {
             return true;
         }
-        let y_bad = self.simd && reg.is_dreg() && !self.nw_ok(a.wrapping_add(1));
-        self.nw_ok(a) && !y_bad
+        let has_y = Self::xmove_has_y(self.simd, reg, write);
+        self.nw_ok(a) && (!has_y || self.nw_ok(a.wrapping_add(1)))
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -939,20 +953,20 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-002
     /// The instruction word at `pc` without timing or side effects: internal ISA or VISA, or
     /// external code when the device tracks code writes. (word, VISA).
-    fn code_word(&mut self, pc: u32) -> Option<(u64, bool)> {
+    pub(super) fn code_word(&mut self, pc: u32) -> Option<(u64, bool)> {
         match mem::space(pc) {
             Space::Nw => self.side.mem.read48(pc).ok().map(|w| (w, false)),
-            Space::Sw => {
+            Space::Sw if self.chip().spec().isa.has_visa => {
                 let m = &self.side.mem;
                 let first = m.read(pc, mem::Width::W16).ok()?;
                 let p1 = m.read(pc + 1, mem::Width::W16).unwrap_or(0);
                 let p2 = m.read(pc + 2, mem::Width::W16).unwrap_or(0);
                 Some((first << 32 | p1 << 16 | p2, true))
             }
-            Space::Ext => {
+            Space::Ext if pc < self.chip().spec().mem.ext_fetch_limit => {
+                let visa = self.ext_is_visa(pc);
                 let e = self.side.ext.as_mut()?;
                 e.code_gen()?;
-                let visa = pc >= 0x60_0000;
                 e.fetch(pc, visa).map(|w| (w, visa))
             }
             _ => None,
@@ -964,7 +978,7 @@ impl Sharc {
     fn mark(&mut self, u: &Uop, visa: bool) {
         match mem::space(u.pc) {
             Space::Nw => {
-                if let Some((b, s)) = mem::locate48(u.pc, self.side.mem.plus_layout) {
+                if let Some((b, s, _)) = self.side.mem.locate_ram(u.pc, mem::Width::W48) {
                     self.side.mem.mark_code(b, s, 3);
                 }
             }
@@ -1175,7 +1189,7 @@ impl Sharc {
             mode,
             guards,
             simd,
-            plus: self.side.mem.plus_layout,
+            chip: self.side.mem.chip,
         };
         let key = JitKey { n, tag, spec };
         if blk.jit.as_ref().is_some_and(|c| !key.fits(c)) {
@@ -1491,9 +1505,8 @@ impl Sharc {
         // SIMD: PEy accesses the next word too
         let (lo, hi) = range?;
         let hi = if req.simd { hi.checked_add(1)? } else { hi };
-        let plus = self.side.mem.plus_layout;
         let (Some((k0, s0)), Some((k1, s1))) =
-            (InternalMem::nw32(lo, plus), InternalMem::nw32(hi, plus))
+            (self.side.mem.nw32_ram(lo), self.side.mem.nw32_ram(hi))
         else {
             return None;
         };
@@ -1565,7 +1578,7 @@ impl Sharc {
             // moves the complementary register (Sn) at the next normal-word address
             simd: m1 & M1::PEYEN != 0,
             imdw,
-            plus: self.side.mem.plus_layout,
+            chip: self.side.mem.chip,
             irptl0: self.core.irptl,
             lirptl0: self.core.lirptl,
             // an external block does not depend on the internal memory's code
@@ -1575,6 +1588,7 @@ impl Sharc {
                 blk.gen
             },
             xgen0: blk.xgen,
+            lcode: self.loop_code(),
             pc0: blk.pc,
             xcode: blk.xgen.is_some(),
             no_jit: blk.hits == u32::MAX,
@@ -1595,26 +1609,48 @@ impl Sharc {
     }
 
     // TRLC-LINKS: REQ-SIM-002
-    /// The run-time preconditions of `u`: its data accesses are RAM normal-word or (SISD)
-    /// external 32-bit accesses, and a jump does not leave the loop body (the general path
-    /// checks it against the PGR).
+    /// The run-time preconditions of `u`: its data accesses are RAM normal-word (not writing
+    /// a tracked code page, which falls back to the general path for self-modifying code) or
+    /// (SISD) external 32-bit accesses, and a jump does not leave the loop body.
     fn uop_ready(&self, r: &BlockRun, u: &Uop) -> bool {
         match u.shape {
-            Shape::Moves(mv) => mv.iter().flatten().all(|m| {
-                let i = self.core.dag.i[m.i as usize];
-                let a = if m.post {
-                    i
-                } else {
-                    i.wrapping_add(self.md(m))
-                };
-                r.data_ok(a)
-            }),
+            Shape::Moves(mv) => mv.iter().flatten().all(|m| self.fmove_ready(r, m)),
             Shape::Jump(t) | Shape::JumpDb { t, cj: false } => {
                 r.lend == u32::MAX || !self.leaves_loop(u.pc, self.target(u.pc, t))
             }
-            Shape::XMove { addr, reg, .. } => r.xmove_ok(self.xaddr(addr).0, reg),
+            Shape::XMove { addr, reg, write } => self.xmove_ready(r, (addr, reg, write)),
             _ => true,
         }
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    fn fmove_ready(&self, r: &BlockRun, m: &FMove) -> bool {
+        let i = self.core.dag.i[m.i as usize];
+        let a = if m.post {
+            i
+        } else {
+            i.wrapping_add(self.md(m))
+        };
+        r.data_ok(a) && (!m.write || !self.write_hits_code(r, a, r.simd))
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    fn xmove_ready(&self, r: &BlockRun, (addr, reg, write): (Addr, Ureg, bool)) -> bool {
+        let a = self.xaddr(addr).0;
+        let has_y = BlockRun::xmove_has_y(r.simd, reg, write);
+        r.xmove_ok(a, reg, write) && (!write || !self.write_hits_code(r, a, has_y))
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// Whether a normal-word store at `a` (and `a + 1` when `has_y`) hits a tracked code page
+    /// of internal RAM, or the code of the loop it is in.
+    #[inline]
+    fn write_hits_code(&self, r: &BlockRun, a: u32, has_y: bool) -> bool {
+        let in_loop = |c: &mem::CodeSpan| c.reached(a, mem::Width::W32, r.chip);
+        if r.lcode.as_ref().is_some_and(in_loop) {
+            return true;
+        }
+        self.side.mem.nw32_is_code(a) || (has_y && self.side.mem.nw32_is_code(a.wrapping_add(1)))
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -1665,6 +1701,18 @@ impl Sharc {
     /// block's word (false: a stale cached word, the general path runs it); a miss is timed
     /// at the start of the instruction.
     fn block_fetch(&mut self, u: &Uop, acc: u64, bus: &mut dyn mem::SharcBus) -> bool {
+        let caches = self.core.eff_mode2() & (M2::CADIS | M2::EXTCADIS) == 0;
+        let fetches = !(caches && self.core.icache.contains(u.pc));
+        // the controller refuses the fetch: the general path halts as the reference tier does,
+        // without asking again
+        let this = Some((u.pc, self.side.cycles + acc));
+        if fetches && self.fetch_refused == this {
+            return false;
+        }
+        if fetches && !self.at_cycle(acc, |s| bus.ext_enabled(u.pc, false, &mut s.side)) {
+            self.fetch_refused = this;
+            return false;
+        }
         let Some(miss) = self.block_icache(u) else {
             return false;
         };
@@ -1707,7 +1755,7 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-002
     /// External instruction fetch at the start of the instruction, as in `fetch`.
     fn time_ext_fetch(&mut self, pc: u32, acc: u64, bus: &mut dyn mem::SharcBus) {
-        let visa = pc >= 0x60_0000;
+        let visa = self.ext_is_visa(pc);
         let wt = if visa {
             mem::Width::W16
         } else {
@@ -1715,15 +1763,23 @@ impl Sharc {
         };
         let at = self.side.time_of(self.side.cycles + acc);
         self.side.ext_accesses += 1;
-        self.side.ext_ps = bus.ext_wait(
-            mem::ExtTiming {
-                addr: pc,
-                k: mem::ExtAccess::Fetch,
-                w: wt,
-                at,
-            },
-            &mut self.side,
-        );
+        let t = mem::ExtTiming {
+            addr: pc,
+            k: mem::ExtAccess::Fetch,
+            w: wt,
+            at,
+        };
+        self.side.ext_ps = self.at_cycle(acc, |s| bus.ext_wait(t, &mut s.side));
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// Run `f`, a call of the bus, with the core's time `acc` cycles into the block, where the
+    /// reference tier makes it.
+    fn at_cycle<R>(&mut self, acc: u64, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.side.cycles += acc;
+        let r = f(self);
+        self.side.cycles -= acc;
+        r
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -1980,10 +2036,13 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-002
     /// An internal normal-word data move (checked), PEy's at the next word.
     fn fast_int_move(&mut self, x: &mut UopRun, f: FAccess) {
-        let plus = self.side.mem.plus_layout;
-        let bs = InternalMem::nw32(f.a, plus).expect("checked");
-        let by =
-            x.ey.then(|| InternalMem::nw32(f.a.wrapping_add(1), plus).expect("checked"));
+        let bs = self.side.mem.nw32_ram(f.a).expect("checked");
+        let by = x.ey.then(|| {
+            self.side
+                .mem
+                .nw32_ram(f.a.wrapping_add(1))
+                .expect("checked")
+        });
         let reg = f.m.reg as usize;
         if f.m.write {
             if x.ex {
@@ -2074,13 +2133,17 @@ impl Sharc {
     }
 
     // TRLC-LINKS: REQ-SIM-002
-    /// The internal access of an `XMove` (with PEy's at the next word for a data register in
-    /// SIMD); the values loaded.
+    /// The internal access of an `XMove` (with PEy's at the next word for a data register or
+    /// DAG store in SIMD); the values loaded.
     fn xmove_int(&mut self, x: &UopRun, xm: XMoveAt) -> Option<(u32, Option<u32>)> {
-        let plus = self.side.mem.plus_layout;
-        let (b, s) = InternalMem::nw32(xm.a, plus).expect("checked");
-        let y = (x.simd && xm.reg.is_dreg())
-            .then(|| InternalMem::nw32(xm.a.wrapping_add(1), plus).expect("checked"));
+        let (b, s) = self.side.mem.nw32_ram(xm.a).expect("checked");
+        let has_y = BlockRun::xmove_has_y(x.simd, xm.reg, xm.write);
+        let y = has_y.then(|| {
+            self.side
+                .mem
+                .nw32_ram(xm.a.wrapping_add(1))
+                .expect("checked")
+        });
         if !xm.write {
             let v = self.side.mem.rd32(b, s);
             return Some((v, y.map(|(b1, s1)| self.side.mem.rd32(b1, s1))));
@@ -2088,8 +2151,13 @@ impl Sharc {
         let v = self.core.ureg_read(xm.reg, &self.side, x.u.pc).to_w32();
         self.store_nw32((b, s), v);
         if let Some(by) = y {
-            let r = self.core.pe[1].r[xm.reg.index() as usize];
-            self.store_nw32(by, crate::core::Uv::D40(r).to_w32());
+            let vy = if xm.reg.is_dreg() {
+                let r = self.core.pe[1].r[xm.reg.index() as usize];
+                crate::core::Uv::D40(r).to_w32()
+            } else {
+                v
+            };
+            self.store_nw32(by, vy);
         }
         None
     }
@@ -2180,6 +2248,7 @@ impl Sharc {
             }
             None => {
                 r.lend = self.core.loop_top().map_or(u32::MAX, |l| l.end());
+                r.lcode = self.loop_code();
                 false
             }
         };
@@ -2199,7 +2268,7 @@ impl Sharc {
         if x.leave && !again {
             return After::Stop;
         }
-        if event_due || r.acc >= r.budget || self.block_disturbed(r) {
+        if event_due || r.acc >= r.budget || self.block_disturbed(r, x) {
             return After::Stop;
         }
         if again {
@@ -2235,10 +2304,15 @@ impl Sharc {
 
     // TRLC-LINKS: REQ-SIM-002
     /// An interrupt latched or code written since the block run started.
-    fn block_disturbed(&self, r: &BlockRun) -> bool {
+    fn block_disturbed(&self, r: &BlockRun, x: &UopRun) -> bool {
         let irq = self.core.irptl != r.irptl0 || self.core.lirptl != r.lirptl0;
-        let code = self.side.mem.gen() != r.gen0 || (r.xcode && self.ext_code_gen() != r.xgen0);
-        irq || code
+        irq || self.side.mem.gen() != r.gen0 || self.ext_code_written(r, x)
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// The instruction `x` of a block in external memory wrote to external code.
+    fn ext_code_written(&self, r: &BlockRun, x: &UopRun) -> bool {
+        r.xcode && x.ext_data && self.ext_code_gen() != r.xgen0
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -2276,9 +2350,11 @@ impl Sharc {
     fn ext_read(&mut self, at: ExtAt, bus: &mut dyn mem::SharcBus) -> u32 {
         let (addr, w) = (at.addr, mem::Width::W32);
         self.side.ext_accesses += 1;
-        let at = self.side.time_of(self.side.cycles + at.acc) + self.side.ext_ps;
+        let acc = at.acc;
+        let at = self.side.time_of(self.side.cycles + acc) + self.side.ext_ps;
         let k = mem::ExtAccess::Read;
-        self.side.ext_load(mem::ExtTiming { addr, k, w, at }, bus) as u32
+        let t = mem::ExtTiming { addr, k, w, at };
+        self.at_cycle(acc, |s| s.side.ext_load(t, bus)) as u32
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -2286,10 +2362,11 @@ impl Sharc {
     fn ext_write(&mut self, at: ExtAt, v: u32, bus: &mut dyn mem::SharcBus) {
         let (addr, w) = (at.addr, mem::Width::W32);
         self.side.mem_writes += 1;
-        let at = self.side.time_of(self.side.cycles + at.acc) + self.side.ext_ps;
+        let acc = at.acc;
+        let at = self.side.time_of(self.side.cycles + acc) + self.side.ext_ps;
         let k = mem::ExtAccess::Write;
-        self.side
-            .ext_store(mem::ExtTiming { addr, k, w, at }, v as u64, bus);
+        let t = mem::ExtTiming { addr, k, w, at };
+        self.at_cycle(acc, |s| s.side.ext_store(t, v as u64, bus));
     }
 
     // TRLC-LINKS: REQ-SIM-002

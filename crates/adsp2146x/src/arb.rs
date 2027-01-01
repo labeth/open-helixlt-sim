@@ -594,6 +594,11 @@ impl Adsp2146x {
                     word = word.max((act + dma) * ck);
                     refresh = refresh.max(rfc * ck);
                 }
+                Some(crate::ep::ExtBank::Sdram(_)) => {
+                    let w = self.ext_word_ps(b);
+                    acc = acc.max(w);
+                    word = word.max(w);
+                }
                 // a disabled AMI bank is not accessed (the access is reported, not timed)
                 Some(crate::ep::ExtBank::Ami(n)) if self.ami_config(n).enabled => {
                     let w = self.ext_word_ps(b);

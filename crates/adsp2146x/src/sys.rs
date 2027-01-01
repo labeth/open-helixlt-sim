@@ -57,30 +57,23 @@ pub(crate) mod off {
     pub const MLB: u32 = 1 << 19;
 }
 
-// TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
-/// PLLM selected by CLK_CFG1-0 at reset (HWR table A-3, ADSP-2146x column).
-fn clkcfg_pllm(cfg: u8) -> u32 {
-    match cfg & 3 {
-        1 => 32,
-        2 => 16,
-        _ => 6,
-    }
-}
-
 impl Adsp2146x {
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
     pub(crate) fn sys_init(&mut self) {
+        let has_pmctl1 = self.spec().clock.has_pmctl1;
         let s = &mut self.sys;
         s.reg[0] = self.r.add(
             (0x2000, "PMCTL"),
             (0, 0, 0, KEEP_SOFT),
             (Blk::Sys, PMCTL, 0),
         );
-        s.reg[1] = self.r.add(
-            (0x2001, "PMCTL1"),
-            (0, 0x000F_3FFF, 0, KEEP_SOFT),
-            (Blk::Sys, PMCTL1, 0),
-        ); // power management: hardware reset only (table 24-1)
+        if has_pmctl1 {
+            s.reg[1] = self.r.add(
+                (0x2001, "PMCTL1"),
+                (0, 0x000F_3FFF, 0, KEEP_SOFT),
+                (Blk::Sys, PMCTL1, 0),
+            ); // power management: hardware reset only (table 24-1)
+        }
         s.reg[2] = self.r.add(
             (0x2100, "RUNRSTCTL"),
             (0, 0x3, 0, 0),
@@ -124,14 +117,15 @@ impl Adsp2146x {
     }
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
-    /// External port (AMI/DDR2) clock: CCLK / EPCKR ratio 2, 3 or 4 (HWR A-9, 4-8).
+    /// External port (AMI/DDR2/SDRAM) clock from `ClockSpec::epckr_halves` (HWR A-9, table A-3).
     pub fn ep_clk_hz(&self) -> u64 {
-        let div = match self.sys.eff_epckr & 7 {
-            2 => 3,
-            4 => 4,
-            _ => 2,
-        };
-        self.cclk_hz() / div
+        let halves = self.spec().clock.epckr_halves[(self.sys.eff_epckr & 7) as usize];
+        let c = self.cclk_hz();
+        if halves & 1 == 0 {
+            c / (halves / 2)
+        } else {
+            (2 * c) / halves
+        }
     }
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
@@ -148,7 +142,14 @@ impl Adsp2146x {
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
     pub(crate) fn pmctl1(&self) -> u32 {
-        self.r.v(self.sys.reg[1])
+        let clk = self.spec().clock;
+        if clk.has_pmctl1 {
+            return self.r.v(self.sys.reg[1]);
+        }
+        let pm = self.r.v(self.sys.reg[0]);
+        clk.pmctl_shutdown_map
+            .iter()
+            .fold(0, |v, &(from, to)| v | ((pm >> from & 1) << to))
     }
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
@@ -158,6 +159,18 @@ impl Adsp2146x {
         const EP: [&str; 8] = ["2.0", "rsv", "3.0", "rsv", "4.0", "rsv", "rsv", "rsv"];
         const LP: [&str; 4] = ["2.0", "2.5", "3.0", "4.0"];
         let c = self.cclk_hz() as f64;
+        if !self.spec().clock.has_lckr {
+            return format!(
+                "CLKIN {} MHz, PLLM {}, INDIV {}, PLLBP {}, CCLK {} MHz, PCLK {} MHz, SDCLK {} MHz",
+                self.cfg.clkin_hz as f64 / 1e6,
+                s.eff_m,
+                s.eff_indiv as u8,
+                s.bypass as u8,
+                c / 1e6,
+                c / 2e6,
+                self.ep_clk_hz() as f64 / 1e6
+            );
+        }
         format!(
             "CLKIN {} MHz, {}, PLLM {}, INDIV {}, PLLD /{} -> CCLK {} MHz, PCLK {} MHz \
              (CCLK:PCLK = 2:1), EPCKR {}, LCKR {}",
@@ -187,10 +200,12 @@ impl Adsp2146x {
         link.clock_changed(f);
         let m = format!("clocks: {}", self.clock_report());
         self.info(m);
-        if f > 450_000_000 {
+        let max = self.spec().clock.max_cclk_hz;
+        if f > max {
             self.info(format!(
-                "CCLK {} MHz exceeds the 450 MHz data sheet maximum",
-                f as f64 / 1e6
+                "CCLK {} MHz exceeds the {} MHz data sheet maximum",
+                f as f64 / 1e6,
+                max / 1_000_000
             ));
         }
     }
@@ -223,7 +238,7 @@ impl Adsp2146x {
     /// reserved (HWR A-8..A-10).
     fn pmctl_write(&mut self, i: usize, v: u32, link: &mut dyn CoreLink) {
         let old = self.r.v(i);
-        let wm = 0x007C_91FFu32 & !(1 << 9);
+        let wm = self.spec().clock.pmctl_write_mask & !(1 << 9);
         let mut nv = (old & !wm) | (v & wm);
         nv = (nv & !(3 << 16)) | ((self.cfg.clk_cfg as u32 & 3) << 16);
         self.r.set(i, nv);
@@ -256,7 +271,9 @@ impl Adsp2146x {
         }
         self.sys.eff_plld = nv >> 6 & 3;
         self.sys.eff_epckr = nv >> 18 & 7;
-        self.sys.eff_lckr = nv >> 21 & 3;
+        if self.spec().clock.has_lckr {
+            self.sys.eff_lckr = nv >> 21 & 3;
+        }
     }
 
     // TRLC-LINKS: REQ-SIM-008, REQ-SIM-012
@@ -288,10 +305,11 @@ impl Adsp2146x {
         if kind != ResetKind::PowerOn {
             return;
         }
-        let pm = clkcfg_pllm(self.cfg.clk_cfg);
-        // PMCTL reset: PLLM = CLK_CFG ratio, PLLD = 00 (/2), LCKR = 10 (3.0, HWR A-10),
+        let clk = self.spec().clock;
+        let pm = clk.clk_cfg_pllm[(self.cfg.clk_cfg & 3) as usize];
+        // PMCTL reset: PLLM = CLK_CFG ratio, PLLD = 00 (/2), LCKR = pmctl_reset_extra,
         // CRAT = CLK_CFG pins; EPCKR not stated (open question 16): 000
-        let v = pm | (2 << 21) | ((self.cfg.clk_cfg as u32 & 3) << 16);
+        let v = pm | clk.pmctl_reset_extra | ((self.cfg.clk_cfg as u32 & 3) << 16);
         self.r.set(self.sys.reg[0], v);
         let s = &mut self.sys;
         s.eff_m = pm;
@@ -302,5 +320,84 @@ impl Adsp2146x {
         s.bypass = false;
         s.cclk_reported = 0;
         self.clock_check(link);
+    }
+}
+
+#[cfg(test)]
+mod tests_2137x {
+    use crate::tests::T;
+    use crate::{Chip, Config, ResetKind};
+
+    // TRLC-LINKS: REQ-SIM-008
+    #[test]
+    fn set_config_preserves_device_identity() {
+        for chip in [Chip::Adsp21371, Chip::Adsp21469, Chip::Adsp21489] {
+            let mut t = T::for_chip(
+                chip,
+                Config {
+                    boot_cfg: 3,
+                    ..Default::default()
+                },
+            );
+            let changed = Config {
+                clkin_hz: 16_000_000,
+                clk_cfg: 2,
+                boot_cfg: 3,
+            };
+            t.p.set_config(changed);
+            assert_eq!((t.p.chip(), t.p.config()), (chip, changed));
+            let spec = chip.spec();
+            for kind in [ResetKind::Soft, ResetKind::Running, ResetKind::PowerOn] {
+                t.reset(kind);
+                assert_eq!(t.p.chip(), chip);
+                assert_eq!(t.p.reg_addr("PMCTL1").is_some(), spec.clock.has_pmctl1);
+                assert_eq!(
+                    t.p.reg_addr("SDCTL").is_some(),
+                    matches!(spec.ext_mem.kind, sharc_chip::ExtMemKind::Sdram(_))
+                );
+            }
+            assert_eq!(t.rn("PMCTL"), 16 | (2 << 16) | spec.clock.pmctl_reset_extra);
+        }
+    }
+
+    // TRLC-LINKS: REQ-SIM-012
+    #[test]
+    fn pll_21371_sequence_and_sdckr() {
+        let mut t = T::for_chip(
+            Chip::Adsp21371,
+            Config {
+                clkin_hz: 16_000_000,
+                boot_cfg: 3,
+                ..Default::default()
+            },
+        );
+        assert_eq!((t.rn("PMCTL"), t.p.cclk_hz()), (6, 96_000_000));
+        t.wn("PMCTL", 6 | (1 << 15));
+        t.wn("PMCTL", 6 | (1 << 15) | (1 << 8));
+        t.run(256_000_000);
+        t.wn("PMCTL", 6 | (1 << 8));
+        assert_eq!(t.p.cclk_hz(), 48_000_000);
+        t.wn("PMCTL", 6 | (1 << 8) | (1 << 15));
+        t.wn("PMCTL", 33 | (1 << 8) | (1 << 15) | (1 << 9));
+        assert_eq!(t.rn("PMCTL") & (1 << 9), 0);
+        t.wn("PMCTL", 33 | (1 << 8) | (1 << 15));
+        t.run(256_000_000);
+        t.wn("PMCTL", 33 | (1 << 8));
+        assert_eq!((t.c.cclk_hz, t.p.pclk_hz()), (264_000_000, 132_000_000));
+        for (sel, hz) in [
+            (0, 132_000_000),
+            (1, 105_600_000),
+            (2, 88_000_000),
+            (3, 75_428_571),
+            (4, 66_000_000),
+        ] {
+            t.wn("PMCTL", 33 | (1 << 8) | (sel << 18) | (1 << 9));
+            assert_eq!(t.p.ep_clk_hz(), hz);
+        }
+        // Peripheral shutdowns live in PMCTL, and survive software reset.
+        t.wn("PMCTL", 33 | (1 << 8) | (1 << 26) | (1 << 11));
+        assert_eq!(t.p.pmctl1(), super::off::EP | super::off::sport(6));
+        t.reset(ResetKind::Soft);
+        assert_eq!(t.p.cclk_hz(), 264_000_000);
     }
 }

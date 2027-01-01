@@ -14,6 +14,7 @@
 //! On the ADSP-21469, blocks 0 and 1 hold ROM in shorts 0x00000-0x1FFFF (reserved, not modelled:
 //! unpublished content) and RAM in 0x24000-0x3BFFF; blocks 2 and 3 hold RAM in 0x0000-0xFFFF.
 
+use sharc_chip::{Chip, Pm48Base};
 use sim_core::{clock::Clock, Ps};
 
 /// Shorts per block (64K rows x 4 columns).
@@ -50,6 +51,9 @@ pub enum Region {
     Ram,
     Rom,
     Reserved,
+    /// External memory of the ADSP-214xx addressed by a long word access, which it does not
+    /// support (HWR 4-170, "External Memory Access Restrictions", item 1).
+    ExternalLongWord,
 }
 
 // TRLC-LINKS: REQ-SIM-002
@@ -111,9 +115,9 @@ pub struct InternalMem {
     // are rebuilt), so a value from another process cannot match one recorded here
     #[cfg_attr(feature = "snapshot", serde(skip, default = "next_gen"))]
     gen: u64,
-    /// The ADSP-2156x region map instead of the 21469 one (`Sharc::set_cpu`; not saved).
+    /// The processor whose internal memory map applies (`Sharc::set_chip`; not saved).
     #[cfg_attr(feature = "snapshot", serde(skip))]
-    pub plus_layout: bool,
+    pub chip: Chip,
 }
 
 /// Shorts per code-tracking page.
@@ -134,7 +138,7 @@ impl Default for InternalMem {
             blocks: vec![vec![0u16; BLOCK_SHORTS]; 4],
             code: vec![0; PAGES / 64],
             gen: next_gen(),
-            plus_layout: false,
+            chip: Chip::Adsp21469,
         }
     }
 }
@@ -161,42 +165,61 @@ pub type Loc = (usize, usize, usize);
 ///
 /// None outside normal-word space or past the end of the block.
 #[inline]
-pub fn locate48(addr: u32, plus: bool) -> Option<(usize, usize)> {
+pub fn locate48_for(addr: u32, chip: Chip) -> Option<(usize, usize)> {
     let o = addr.wrapping_sub(0x8_0000);
     if o >= 0x8_0000 {
         return None;
     }
     let (b, n) = ((o >> 17) as usize, (o & 0x1_FFFF) as usize);
-    let s = if plus && b < 2 {
-        n.checked_sub(PLUS_ISA_BASE)? * 3 + PLUS_RAM_SHORT
-    } else {
-        3 * n
+    let s = match chip.spec().mem.pm48_base {
+        Pm48Base::RamOffset {
+            isa_base,
+            ram_short,
+        } if b < 2 => n.checked_sub(isa_base)? * 3 + ram_short,
+        _ => 3 * n,
     };
     (s + 3 <= BLOCK_SHORTS).then_some((b, s))
 }
 
-/// ADSP-2156x blocks 0 and 1: offset (in the block's normal words) of the first ISA address,
-/// 0x90000 - 0x80000 (DS-2156x table 2).
-const PLUS_ISA_BASE: usize = 0x1_0000;
-/// ADSP-2156x blocks 0 and 1: first RAM short (NW 0x90000 = 0x80000 + 0x20000/2).
-const PLUS_RAM_SHORT: usize = 0x2_0000;
-
 // TRLC-LINKS: REQ-SIM-002
-/// The RAM shorts (first, last) of block `b` in the ADSP-2156x (`plus`) or ADSP-21469 layout
-/// (`region_plus`, `region`).
+/// [`locate48_for`] for the ADSP-2156x (`plus`) or ADSP-21469 layout.
 #[inline]
-pub const fn ram_shorts(b: usize, plus: bool) -> (usize, usize) {
-    match (b, plus) {
-        (0 | 1, true) => (PLUS_RAM_SHORT, 0x3_7FFF),
-        (0 | 1, false) => (0x2_4000, 0x3_BFFF),
-        _ => (0, 0xFFFF),
-    }
+pub fn locate48(addr: u32, plus: bool) -> Option<(usize, usize)> {
+    locate48_for(
+        addr,
+        if plus {
+            Chip::Adsp21569
+        } else {
+            Chip::Adsp21469
+        },
+    )
 }
 
 // TRLC-LINKS: REQ-SIM-002
-/// Resolve an internal address of the given width to (block, first short, number of shorts);
-/// `plus` selects the ADSP-2156x 48-bit view (`locate48`).
-pub fn locate(addr: u32, w: Width, plus: bool) -> Option<Loc> {
+/// Inclusive physical SRAM bounds `(first, last)` of block `b` from `chip`'s description.
+#[inline]
+pub const fn ram_shorts_for(b: usize, chip: Chip) -> (usize, usize) {
+    chip.spec().mem.ram_shorts(b)
+}
+
+// TRLC-LINKS: REQ-SIM-002
+/// The RAM shorts (first, last) of block `b` in the ADSP-2156x (`plus`) or ADSP-21469 layout.
+#[inline]
+pub const fn ram_shorts(b: usize, plus: bool) -> (usize, usize) {
+    ram_shorts_for(
+        b,
+        if plus {
+            Chip::Adsp21569
+        } else {
+            Chip::Adsp21469
+        },
+    )
+}
+
+// TRLC-LINKS: REQ-SIM-002
+/// Resolve an internal address of the given width to (block, first short, number of shorts)
+/// using `chip`'s 48-bit view (`locate48_for`).
+pub fn locate_for(addr: u32, w: Width, chip: Chip) -> Option<Loc> {
     match (space(addr), w) {
         (Space::Lw, Width::W64) => {
             let o = addr - 0x4_0000;
@@ -211,7 +234,7 @@ pub fn locate(addr: u32, w: Width, plus: bool) -> Option<Loc> {
             let o = (addr & !1) - 0x8_0000;
             Some(((o >> 17) as usize, 2 * (o & 0x1_FFFF) as usize, 4))
         }
-        (Space::Nw, Width::W48) => locate48(addr, plus).map(|(b, s)| (b, s, 3)),
+        (Space::Nw, Width::W48) => locate48_for(addr, chip).map(|(b, s)| (b, s, 3)),
         (Space::Sw, Width::W16) => {
             let o = addr - 0x10_0000;
             Some(((o >> 18) as usize, (o & 0x3_FFFF) as usize, 1))
@@ -220,15 +243,91 @@ pub fn locate(addr: u32, w: Width, plus: bool) -> Option<Loc> {
     }
 }
 
+// TRLC-LINKS: REQ-SIM-002
+/// Resolve an internal address of the given width to (block, first short, number of shorts);
+/// `plus` selects the ADSP-2156x 48-bit view (`locate48`).
+pub fn locate(addr: u32, w: Width, plus: bool) -> Option<Loc> {
+    locate_for(
+        addr,
+        w,
+        if plus {
+            Chip::Adsp21569
+        } else {
+            Chip::Adsp21469
+        },
+    )
+}
+
+// TRLC-LINKS: REQ-SIM-009
+/// The 16-bit units one access of width `w` takes up.
+pub(crate) const fn shorts(w: Width) -> usize {
+    match w {
+        Width::W16 => 1,
+        Width::W32 => 2,
+        Width::W48 => 3,
+        Width::W64 => 4,
+    }
+}
+
+/// The memory a stretch of code takes up, in 16-bit units of an internal block or of the
+/// external memory.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CodeSpan {
+    /// Block and unit of the first instruction, and after the last one (jumps may lead from one
+    /// block to another in between).
+    first: (usize, usize),
+    end: (usize, usize),
+}
+
+impl CodeSpan {
+    /// Stands for the external memory where internal memory has its block number.
+    const EXTERNAL: usize = usize::MAX;
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// The units of the access of width `w` at `addr`: block, first unit, count.
+    fn units(addr: u32, w: Width, chip: Chip) -> Option<Loc> {
+        if space(addr) != Space::Ext {
+            return locate_for(addr, w, chip);
+        }
+        let k = shorts(w);
+        // the external memory counts its units in 32 bits
+        let first = (k * addr as usize) & 0xFFFF_FFFF;
+        Some((Self::EXTERNAL, first, k))
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// The instructions from `range.0` to `range.1` (an instruction has at most three units).
+    pub(crate) fn new(range: (u32, u32), visa: bool, chip: Chip) -> Option<CodeSpan> {
+        let w = if visa { Width::W16 } else { Width::W48 };
+        let (block, first, _) = Self::units(range.0, w, chip)?;
+        let last = Self::units(range.1, w, chip)?;
+        Some(CodeSpan {
+            first: (block, first),
+            end: (last.0, last.1 + 3),
+        })
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// Whether a store at `addr` can write to the code; the implicit one of PEy in SIMD ends at
+    /// most four units after it.
+    pub(crate) fn reached(&self, addr: u32, w: Width, chip: Chip) -> bool {
+        Self::units(addr, w, chip)
+            .is_some_and(|(b, s, n)| (b, s + n + 4) > self.first && (b, s) < self.end)
+    }
+}
+
 impl InternalMem {
     // TRLC-LINKS: REQ-SIM-002
-    /// The region of a short location in this memory's layout.
+    /// The region of a short location in this memory's chip map.
     #[inline]
     fn region_at(&self, b: usize, s: usize) -> Region {
-        if self.plus_layout {
-            region_plus(b, s)
+        let map = &self.chip.spec().mem;
+        if map.is_ram(b, s) {
+            Region::Ram
+        } else if map.is_rom(b, s) {
+            Region::Rom
         } else {
-            region(b, s)
+            Region::Reserved
         }
     }
 
@@ -267,6 +366,18 @@ impl InternalMem {
     fn is_code(&self, b: usize, s: usize) -> bool {
         let p = b * (BLOCK_SHORTS / CODE_PAGE) + s / CODE_PAGE;
         self.code[p / 64] >> (p % 64) & 1 != 0
+    }
+    // TRLC-LINKS: REQ-SIM-002
+    /// Whether normal-word address `addr` lies on a tracked code page in internal memory.
+    #[inline]
+    pub fn nw32_is_code(&self, addr: u32) -> bool {
+        let o = addr.wrapping_sub(0x8_0000);
+        if o >= 0x8_0000 {
+            return false;
+        }
+        let b = (o >> 17) as usize;
+        let s = 2 * (o & 0x1_FFFF) as usize;
+        self.is_code(b, s)
     }
     // TRLC-LINKS: REQ-SIM-002
     /// Note a write of `n` shorts at (b, s): a new generation if it hits a code page.
@@ -318,18 +429,44 @@ impl InternalMem {
 
     // TRLC-LINKS: REQ-SIM-002
     /// Fast 32-bit normal-word access path: `Some((block, short))` when `addr` is a normal-word
-    /// address backed by RAM in the layout `plus` selects (the case `read`/`write` with `W32`
-    /// would accept).
+    /// address backed by RAM in the layout `plus` selects.
     #[inline]
     pub fn nw32(addr: u32, plus: bool) -> Option<(usize, usize)> {
+        Self::nw32_for(
+            addr,
+            if plus {
+                Chip::Adsp21569
+            } else {
+                Chip::Adsp21469
+            },
+        )
+    }
+    // TRLC-LINKS: REQ-SIM-002
+    /// Normal-word fast path with chip-specific SRAM bounds from [`sharc_chip::MemMap`].
+    #[inline]
+    pub fn nw32_for(addr: u32, chip: Chip) -> Option<(usize, usize)> {
         let o = addr.wrapping_sub(0x8_0000);
         if o >= 0x8_0000 {
             return None;
         }
         let b = (o >> 17) as usize;
         let s = 2 * (o & 0x1_FFFF) as usize;
-        let (lo, hi) = ram_shorts(b, plus);
-        (lo..=hi).contains(&s).then_some((b, s))
+        let (lo, hi) = ram_shorts_for(b, chip);
+        (s >= lo && s < hi).then_some((b, s))
+    }
+    // TRLC-LINKS: REQ-SIM-002
+    /// Normal-word fast path in this memory's chip map.
+    #[inline]
+    pub fn nw32_ram(&self, addr: u32) -> Option<(usize, usize)> {
+        Self::nw32_for(addr, self.chip)
+    }
+    // TRLC-LINKS: REQ-SIM-002
+    /// Resolve only complete SRAM accesses, for code tracking and alias diagnostics.
+    #[inline]
+    pub fn locate_ram(&self, addr: u32, w: Width) -> Option<Loc> {
+        let (b, s, n) = locate_for(addr, w, self.chip)?;
+        (self.region_at(b, s) == Region::Ram && self.region_at(b, s + n - 1) == Region::Ram)
+            .then_some((b, s, n))
     }
     // TRLC-LINKS: REQ-SIM-002
     #[inline]
@@ -350,7 +487,7 @@ impl InternalMem {
     /// Read an internal location: `addr` must be of the space matching `w` (W64 also accepts
     /// NW addresses for forced long word). Returns the value right-aligned.
     pub fn read(&self, addr: u32, w: Width) -> Result<u64, Fault> {
-        let loc = locate(addr, w, self.plus_layout).ok_or(Fault {
+        let loc = locate_for(addr, w, self.chip).ok_or(Fault {
             addr,
             region: Region::Reserved,
         })?;
@@ -358,7 +495,7 @@ impl InternalMem {
     }
     // TRLC-LINKS: REQ-SIM-002
     pub fn write(&mut self, addr: u32, w: Width, v: u64) -> Result<(), Fault> {
-        let loc = locate(addr, w, self.plus_layout).ok_or(Fault {
+        let loc = locate_for(addr, w, self.chip).ok_or(Fault {
             addr,
             region: Region::Reserved,
         })?;
@@ -369,8 +506,7 @@ impl InternalMem {
     /// Fast 48-bit instruction read at a normal-word address (same result as `read(.., W48)`).
     #[inline]
     pub fn read48(&self, addr: u32) -> Result<u64, Fault> {
-        if let Some((b, s)) = locate48(addr, self.plus_layout).filter(|&(b, s)| self.ram_span(b, s))
-        {
+        if let Some((b, s)) = locate48_for(addr, self.chip).filter(|&(b, s)| self.ram_span(b, s)) {
             let m = &self.blocks[b];
             return Ok(m[s] as u64 | (m[s + 1] as u64) << 16 | (m[s + 2] as u64) << 32);
         }
@@ -430,34 +566,45 @@ pub trait ExtMem: Send {
     fn mark_code(&mut self, _addr: u32, _visa: bool, _size: u32) {}
     // TRLC-LINKS: REQ-SIM-020
     /// The device as `Any`, so a snapshot (feature `snapshot`) can save the devices it knows
-    /// (`ddr2::Ddr2X16`); others are not saved.
+    /// (DDR2 or SDRAM); others are not saved.
     #[cfg(feature = "snapshot")]
     fn snapshot_any(&self) -> Option<&dyn std::any::Any> {
         None
     }
 }
 
-/// serde for the installed external memory (feature `snapshot`): a `ddr2::Ddr2X16` is saved
-/// with its contents; any other device is saved as absent.
+/// Save the installed memory type and its contents; unknown devices are absent. `Absent` and
+/// `Ddr2` are saved to the bytes of an `Option<Ddr2X16>`, the form before there was an SDRAM: an
+/// older snapshot loads, and an older reader refuses an SDRAM instead of misreading it.
 #[cfg(feature = "snapshot")]
 pub(crate) mod ext_ser {
     use super::ExtMem;
-    use crate::ddr2::Ddr2X16;
+    use crate::ddr2::{Ddr2X16, SdramX16};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Serialize, Deserialize)]
+    enum Device<D, S> {
+        Absent,
+        Ddr2(D),
+        Sdram(S),
+    }
     // TRLC-LINKS: REQ-SIM-002
     pub fn serialize<S: Serializer>(e: &Option<Box<dyn ExtMem>>, s: S) -> Result<S::Ok, S::Error> {
-        let d = e
-            .as_ref()
-            .and_then(|e| e.snapshot_any())
-            .and_then(|a| a.downcast_ref::<Ddr2X16>());
-        d.serialize(s)
+        let d = e.as_ref().and_then(|e| e.snapshot_any()).and_then(|a| {
+            a.downcast_ref::<Ddr2X16>()
+                .map(Device::Ddr2)
+                .or_else(|| a.downcast_ref::<SdramX16>().map(Device::Sdram))
+        });
+        d.unwrap_or(Device::Absent).serialize(s)
     }
     // TRLC-LINKS: REQ-SIM-002
     pub fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<Option<Box<dyn ExtMem>>, D::Error> {
-        let v: Option<Ddr2X16> = Option::deserialize(d)?;
-        Ok(v.map(|x| Box::new(x) as Box<dyn ExtMem>))
+        Ok(match Device::<Ddr2X16, SdramX16>::deserialize(d)? {
+            Device::Absent => None,
+            Device::Ddr2(m) => Some(Box::new(m)),
+            Device::Sdram(m) => Some(Box::new(m)),
+        })
     }
 }
 
@@ -713,6 +860,9 @@ impl CoreSide {
     /// `ext_ps`, and the value comes from the installed external memory or else the bus (0,
     /// reported, when neither serves it).
     pub(crate) fn ext_load(&mut self, acc: ExtTiming, bus: &mut dyn SharcBus) -> u64 {
+        if !bus.ext_enabled(acc.addr, false, self) {
+            return 0;
+        }
         self.ext_ps += bus.ext_wait(acc, self);
         let v = match self.ext.as_mut() {
             Some(e) => e.read(acc.addr, acc.w),
@@ -727,6 +877,9 @@ impl CoreSide {
     // TRLC-LINKS: REQ-SIM-002
     /// An external data write of `v` by the core timed at `acc.at`, as `ext_load`.
     pub(crate) fn ext_store(&mut self, acc: ExtTiming, v: u64, bus: &mut dyn SharcBus) {
+        if !bus.ext_enabled(acc.addr, true, self) {
+            return;
+        }
         self.ext_ps += bus.ext_wait(acc, self);
         let (addr, w) = (acc.addr, acc.w);
         let ok = match self.ext.as_mut() {
@@ -783,6 +936,10 @@ pub trait SharcBus {
     // TRLC-LINKS: REQ-SIM-002
     fn ext_write(&mut self, _wr: MemWrite, _side: &mut CoreSide) -> bool {
         false
+    }
+    /// Controller gate for CPU accesses. Debugger reads bypass the controller.
+    fn ext_enabled(&mut self, _addr: u32, _write: bool, _side: &mut CoreSide) -> bool {
+        true
     }
     // TRLC-LINKS: REQ-SIM-002, REQ-SIM-010
     /// External instruction fetch: 48-bit word for ISA (`visa` false) or the three parcels at
@@ -937,7 +1094,7 @@ mod tests {
     /// A memory with the ADSP-2156x layout.
     fn plus_mem() -> InternalMem {
         InternalMem {
-            plus_layout: true,
+            chip: Chip::Adsp21569,
             ..InternalMem::default()
         }
     }

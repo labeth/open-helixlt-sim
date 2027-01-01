@@ -12,12 +12,15 @@
 //! crate README for the list.
 
 use crate::alu::Mode;
-use crate::core::{Core, Delay, IsrFrame, LoopEntry, MemErr, RegW, Uv, Xfer};
+use crate::core::{
+    Core, Delay, IsrFrame, LoopEntry, MemErr, Prefetch, PrefetchKind, RegW, Uv, Xfer,
+};
 use crate::float::Rnd;
 use crate::mem::{self, CoreSide, MemWrite, SharcBus, Space, Width};
 use crate::pe::{self, PeWrites};
 use crate::regs::{astat as A, ivt, mode1 as M1, mode2 as M2, stky as S, sysctl as SC};
 use crate::same_word::{self, Access, SameWord};
+use sharc_isa::machine::Extra;
 use sharc_isa::{Addr, Cond, Insn, Kind, Move, MoveReg, Op, Target, Ureg};
 use sim_core::Ps;
 use std::collections::{BTreeSet, HashMap};
@@ -214,6 +217,9 @@ pub struct Sharc {
     poll_epoch: u64,
     /// Instructions that read a time-counting register (`reads_clock`) so far.
     clock_reads: u64,
+    /// The external fetch the block tier was refused, by address and cycle: the bus is not asked
+    /// again for it.
+    fetch_refused: Option<(u32, u64)>,
     /// JIT compiler and code memory (created on first use).
     jitc: Option<Box<crate::jit::Jit>>,
     /// The latest trace events (while a trace hook is attached), for `Sharc::trace_skipped`:
@@ -238,7 +244,7 @@ impl Clone for Sharc {
             dcache: vec![None; DCACHE],
             pcache: vec![Pre::EMPTY; PCACHE],
             blocks: vec![None; BCACHE],
-            slow_only: self.plus.is_some(),
+            slow_only: self.slow_only,
             plus: self.plus.clone(),
             jit: self.jit,
             stats_on_drop: false,
@@ -262,6 +268,7 @@ impl Clone for Sharc {
             poll_stable: [None; POLL_READS],
             poll_epoch: 0,
             clock_reads: 0,
+            fetch_refused: None,
             jitc: None,
             journal: Default::default(),
             jbase: 0,
@@ -575,14 +582,67 @@ pub struct CondState {
 }
 
 // TRLC-LINKS: REQ-SIM-002
-/// Evaluate a condition code on given status (PGR table 4-37 and footnotes on 4-93).
+/// Evaluate a condition code on given status (PGR table 4-37 and footnotes on 4-93),
+/// defaulting condition 14 to `SF` (ADSP-214xx).
 pub fn cond_on(c: Cond, st: CondState) -> bool {
+    cond_on_chip(c, st, sharc_chip::Cond14::BitFifoSf)
+}
+
+// TRLC-LINKS: REQ-SIM-002
+/// Evaluate a condition code using the chip's condition-14 rule (`sharc_chip::Cond14`).
+pub fn cond_on_chip(c: Cond, st: CondState, cond14: sharc_chip::Cond14) -> bool {
     match c.0 & 31 {
+        14 => cond14_val(st, cond14),
+        30 => !cond14_val(st, cond14),
         15 => st.curlcntr != 1, // NOT LCE
         31 => true,
-        n @ 0..=14 => base_cond(n, st),
+        n @ 0..=13 => base_cond(n, st),
         n => !base_cond(n - 16, st),
     }
+}
+
+// TRLC-LINKS: REQ-SIM-002
+/// Condition code 14 per chip (PGR table 10-4 footnote 1).
+fn cond14_val(st: CondState, cond14: sharc_chip::Cond14) -> bool {
+    match cond14 {
+        sharc_chip::Cond14::BitFifoSf => st.astat & A::SF != 0,
+        sharc_chip::Cond14::BusMaster => true,
+        sharc_chip::Cond14::Unavailable => false,
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-002
+/// Whether `insn` is supported by `spec`'s ISA and condition-code table (PGR tables 1-2, 3-9,
+/// 10-4). Enforced here so chip restrictions hold regardless of the sibling `sharc-isa` version.
+pub(crate) fn chip_accepts_insn(spec: &sharc_chip::ChipSpec, insn: &Insn) -> bool {
+    if !spec.isa.has_modify_to && matches!(insn.kind, Kind::Modify { is, id, .. } if is != id) {
+        return false;
+    }
+    if !spec.isa.has_bit_fifo && uses_bit_fifo(&insn.op) {
+        return false;
+    }
+    let uses14 = |c: Cond| matches!(c.0, 14 | 30);
+    let in_term = matches!(insn.kind, Kind::Do { term, .. } if uses14(term));
+    !(spec.isa.cond14 == sharc_chip::Cond14::Unavailable && (uses14(insn.cond) || in_term))
+}
+
+// TRLC-LINKS: REQ-SIM-002
+/// Whether `op` is one of the shifter bit-FIFO operations (PGR 3-27, table 3-9).
+fn uses_bit_fifo(op: &Op) -> bool {
+    use sharc_isa::compute::{Compute, ShiftImm, ShiftOp};
+    let s = match *op {
+        Op::Compute(Compute::Shift { op, .. }) => op,
+        Op::ShiftImm(ShiftImm::Op { op, .. }) => op,
+        _ => return false,
+    };
+    matches!(
+        s,
+        ShiftOp::Bitdep
+            | ShiftOp::Bitext
+            | ShiftOp::BitextNu
+            | ShiftOp::BffwrpSet
+            | ShiftOp::BffwrpGet
+    )
 }
 
 /// The ASTAT bit each of the codes 0-14 tests (0: codes LT, LE and FLAGn_IN, which are not
@@ -996,6 +1056,7 @@ impl Sharc {
             poll_stable: [None; POLL_READS],
             poll_epoch: 0,
             clock_reads: 0,
+            fetch_refused: None,
             jitc: None,
             journal: Default::default(),
             jbase: 0,
@@ -1037,12 +1098,11 @@ impl Sharc {
     }
     // TRLC-LINKS: REQ-SIM-020
     pub fn restore(&mut self, s: &Snapshot) {
+        let chip = self.core.chip;
         self.core = s.core.clone();
+        self.core.chip = chip;
         self.side = s.side.clone();
-        // the SHARC+ switches are not saved: keep the target this core models
-        let plus = self.plus.is_some();
-        self.core.plus_ivt = plus;
-        self.side.mem.plus_layout = plus;
+        self.side.mem.chip = chip;
         self.flush_code();
     }
 
@@ -2155,8 +2215,8 @@ impl Sharc {
                     f.region
                 ))
             }),
-            Space::Sw => self.fetch_visa(pc),
-            Space::Ext => self.fetch_ext(pc, bus),
+            Space::Sw if self.chip().spec().isa.has_visa => self.fetch_visa(pc),
+            Space::Ext if pc < self.chip().spec().mem.ext_fetch_limit => self.fetch_ext(pc, bus),
             _ => Err(Stop::Halt(format!(
                 "instruction fetch from {pc:#x} (not instruction memory)"
             ))),
@@ -2183,7 +2243,7 @@ impl Sharc {
         if self.plus.is_some() {
             return self.plus_fetch_ext(pc);
         }
-        let visa = pc >= 0x60_0000;
+        let visa = self.ext_is_visa(pc);
         let m2 = self.core.eff_mode2();
         let cache = m2 & (M2::CADIS | M2::EXTCADIS) == 0;
         if cache {
@@ -2202,6 +2262,10 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-002
     /// The external instruction word at `pc`, timed by the bus.
     fn ext_fetch_word(&mut self, pc: u32, visa: bool, bus: &mut dyn SharcBus) -> Option<u64> {
+        let refused = self.fetch_refused.take() == Some((pc, self.side.cycles));
+        if refused || !bus.ext_enabled(pc, false, &mut self.side) {
+            return None;
+        }
         let at = self.side.now() + self.side.ext_ps;
         let wt = if visa { Width::W16 } else { Width::W48 };
         self.side.ext_accesses += 1;
@@ -2240,16 +2304,19 @@ impl Sharc {
 
     // TRLC-LINKS: REQ-SIM-002
     fn decode_slow(&mut self, w: u64, visa: bool) -> Option<Insn> {
+        let spec = self.chip().spec();
+        if visa && !spec.isa.has_visa {
+            return None;
+        }
+        let cpu = self.cpu();
         *self.cache.entry((w, visa)).or_insert_with(|| {
-            sharc_isa::decode(
-                w,
-                if visa {
-                    sharc_isa::Space::Visa
-                } else {
-                    sharc_isa::Space::Isa
-                },
-            )
-            .ok()
+            let space = if visa {
+                sharc_isa::Space::Visa
+            } else {
+                sharc_isa::Space::Isa
+            };
+            let insn = sharc_isa::target::decode(w, space, cpu).ok()?.insn;
+            chip_accepts_insn(spec, &insn).then_some(insn)
         })
     }
 
@@ -2281,7 +2348,7 @@ impl Sharc {
             curlcntr: cur,
             mode1: core.eff_mode1(),
         };
-        cond_on(c, st)
+        cond_on_chip(c, st, core.spec().isa.cond14)
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -2359,17 +2426,34 @@ impl Sharc {
     /// The instruction word at `pc`: from the prefetch queue (dropping what is before it) or
     /// fetched (the queue cleared).
     fn next_word(&mut self, pc: u32, bus: &mut dyn SharcBus) -> Result<(u64, bool), Stop> {
-        match self.core.prefetch.iter().position(|e| e.0 == pc) {
-            Some(k) => {
-                let (_, w, v) = self.core.prefetch[k];
-                self.core.prefetch.drain(..=k);
-                Ok((w, v))
-            }
-            None => {
-                self.core.prefetch.clear();
-                self.fetch(pc, bus)
+        if let Some(word) = self.prefetch_word(pc) {
+            return Ok(word);
+        }
+        self.fetch(pc, bus)
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    fn prefetch_word(&mut self, pc: u32) -> Option<(u64, bool)> {
+        let now = self.core.insns;
+        if !self.core.keeps_loop_words() {
+            return self.prefetch_idle_word(pc);
+        }
+        let hit = self.core.loop_word(now, pc);
+        self.core
+            .prefetch
+            .retain(|p| matches!(p.kind, PrefetchKind::Loop { at, .. } if at >= now));
+        hit
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    fn prefetch_idle_word(&mut self, pc: u32) -> Option<(u64, bool)> {
+        while !self.core.prefetch.is_empty() {
+            let p = self.core.prefetch.remove(0);
+            if pc == p.addr {
+                return Some((p.word, p.kind == PrefetchKind::Visa));
             }
         }
+        None
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -2612,17 +2696,17 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-009
     /// Notes the words that access `a` reaches, for `judge_same_word`.
     fn note_same_word(&mut self, a: &MoveAccess) {
-        let plus = self.side.mem.plus_layout;
+        let mem = &self.side.mem;
         let Some(watch) = &mut self.same_word else {
             return;
         };
         let second = if a.pm.mv.write {
-            (a.implicit_ok && a.pm.ey).then(|| a.addr.wrapping_add(a.k))
+            a.second_store().map(|_| a.addr.wrapping_add(a.k))
         } else {
             a.second_load()
         };
         let words = [a.pm.ex.then_some(a.addr), second]
-            .map(|at| at.and_then(|at| Some((at, same_word::place(at, a.w, plus)?))));
+            .map(|at| at.and_then(|at| Some((at, same_word::place_in(at, a.w, mem)?))));
         watch.note(Access {
             pm: a.pm.mv.pm,
             write: a.pm.mv.write,
@@ -2666,7 +2750,7 @@ impl Sharc {
         for &RegW { reg, val } in p.regw.iter() {
             self.core.ureg_write(RegW { reg, val }, &mut self.side, bus);
             if is_mode_reg(reg) {
-                self.cost.mode += 1;
+                self.cost.mode += self.machine().extra(Extra::ModeWrite);
             }
         }
         for &(ix, v) in p.dag_upd.iter() {
@@ -2940,13 +3024,16 @@ impl Sharc {
     // TRLC-LINKS: REQ-SIM-002
     /// IDLE: the sequencer has fetched the next instructions before suspending (PGR table
     /// 4-12); a delay slot after IDLE executes the word fetched then (loader manual 5-31: the
-    /// IVT DMA overwrites the kernel while it idles).
+    /// IVT DMA overwrites the kernel while it idles). A word a loop has fetched before a store
+    /// rewrote it stays the one fetched.
     fn exec_idle(&mut self, seq: u32, bus: &mut dyn SharcBus) {
         self.core.idle = true;
-        self.core.prefetch.clear();
+        let now = self.core.insns;
+        let mut words = Vec::with_capacity(3);
         let mut a = seq;
-        for _ in 0..3 {
-            let Ok((w, v)) = self.fetch(a, bus) else {
+        for at in now + 1..=now + 3 {
+            let fetched = self.core.loop_word(at, a);
+            let Some((w, v)) = fetched.or_else(|| self.fetch(a, bus).ok()) else {
                 break;
             };
             let n = if v {
@@ -2954,9 +3041,19 @@ impl Sharc {
             } else {
                 1
             };
-            self.core.prefetch.push((a, w, v));
+            let kind = if v {
+                PrefetchKind::Visa
+            } else {
+                PrefetchKind::Isa
+            };
+            words.push(Prefetch {
+                addr: a,
+                word: w,
+                kind,
+            });
             a += n;
         }
+        self.core.prefetch = words;
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -3059,7 +3156,7 @@ impl Sharc {
             );
         }
         if is_mode_reg(dst) {
-            self.cost.mode += 1;
+            self.cost.mode += self.machine().extra(Extra::ModeWrite);
         }
         self.core.dag_written[0][(dst.group().wrapping_sub(1) & 3) as usize] |=
             if dst.is_dag() { 1 << dst.index() } else { 0 };
@@ -3081,9 +3178,7 @@ impl Sharc {
         if let (true, Some(c)) = (e.c.simd, sreg.complement()) {
             self.bit_op(BitAt { sreg: c, ..b }, true, bus);
         }
-        if is_mode_reg(sreg) {
-            self.cost.mode += 1;
-        }
+        self.cost.mode += sharc_isa::machine::bit_op_extra(self.machine(), (op, sreg, data));
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -3092,9 +3187,11 @@ impl Sharc {
     /// next one in sequence.
     fn next_pc(&mut self, e: &Ex, flow: Flow, was_slot: bool) -> u32 {
         if let Flow::Jump(t) = flow {
-            // a non-delayed branch, return or RTI loses three cycles: the effect latency of
-            // every write so far (one cycle, PGR A-31 tables A-10/A-11) has passed at the target
+            // a non-delayed branch, return or RTI loses three cycles: the pipeline is
+            // flushed and the effect latency of every write so far (one cycle, PGR A-31
+            // tables A-10/A-11) has passed at the target
             self.core.latent.clear();
+            self.core.prefetch.clear();
             return t;
         }
         if was_slot {
@@ -3238,8 +3335,9 @@ impl Sharc {
             curlcntr: h.curlcntr,
             mode1: m1,
         };
-        let tx = cond_on(term, st(h.astat[0]));
-        let ty = cond_on(term, st(h.astat[1]));
+        let c14 = self.core.spec().isa.cond14;
+        let tx = cond_on_chip(term, st(h.astat[0]), c14);
+        let ty = cond_on_chip(term, st(h.astat[1]), c14);
         tx && (!simd || ty)
     }
 
@@ -3730,7 +3828,11 @@ impl Sharc {
             self.core
                 .ureg_write(RegW { reg: d, val: vv }, &mut self.side, bus);
         }
-        u32::from(c.cx && is_mode_reg(x.dst))
+        if c.cx && is_mode_reg(x.dst) {
+            self.machine().extra(Extra::ModeWrite)
+        } else {
+            0
+        }
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -3853,7 +3955,7 @@ impl Sharc {
         let w = self.core.width_for(reg, addr, mv.lw);
         let sp = mem::space(addr);
         self.check_unaligned_lw(mv, addr, sp);
-        let implicit_ok = pm.simd && implicit_access(w, sp);
+        let implicit_ok = pm.simd && implicit_access(w, sp) && !self.plus_explicit_only(addr);
         MoveAccess {
             pm,
             addr,
@@ -3879,40 +3981,113 @@ impl Sharc {
     }
 
     // TRLC-LINKS: REQ-SIM-002
-    /// An explicit store in PEx, and the implicit one of the complement (or the immediate) in
-    /// PEy.
+    /// An explicit store in PEx, and the implicit one of the complement (or shared DAG /
+    /// immediate) in PEy. Instructions of the innermost loop that the classic 5-stage pipeline
+    /// has fetched already still execute as fetched (`loop_fetches`).
     fn move_store(&mut self, a: &MoveAccess, bus: &mut dyn SharcBus) -> Result<(), MemErr> {
         let mv = a.pm.mv;
+        let fetched = self.fetched_before(a);
         if a.pm.ex {
             let v = self.store_value(mv.reg, a.w);
-            self.core.mem_write(
+            self.write_move_slot(
                 MemWrite {
                     addr: a.addr,
                     w: a.w,
                     v,
                 },
-                &mut self.side,
                 bus,
             )?;
         }
-        if !(a.implicit_ok && a.pm.ey) {
-            return Ok(());
+        if let Some(src) = a.second_store() {
+            let v = self.store_value(src, a.w);
+            let addr = a.addr.wrapping_add(a.k);
+            self.write_move_slot(MemWrite { addr, w: a.w, v }, bus)?;
         }
-        let src = match (a.comp, mv.reg) {
-            (Some(cu), _) => MoveReg::Reg(cu),
-            (None, MoveReg::Imm(_)) => mv.reg,
-            _ => return Ok(()),
+        for p in fetched {
+            if self.code_word(p.addr).map(|w| w.0) != Some(p.word) {
+                self.core.keep_loop_word(p);
+            }
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// The instructions in the pipeline that the store `a` may rewrite.
+    fn fetched_before(&mut self, a: &MoveAccess) -> Vec<Prefetch> {
+        let idle_words = !self.core.prefetch.is_empty() && !self.core.keeps_loop_words();
+        if idle_words || !self.stores_in_loop(a) {
+            return Vec::new();
+        }
+        self.loop_fetches(self.core.pc)
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// Whether the store `a` can reach the code of the innermost loop it is in (classic SHARC).
+    fn stores_in_loop(&self, a: &MoveAccess) -> bool {
+        let Some(code) = self.loop_code().filter(|_| self.plus.is_none()) else {
+            return false;
         };
-        let v = self.store_value(src, a.w);
-        self.core.mem_write(
-            MemWrite {
-                addr: a.addr.wrapping_add(a.k),
-                w: a.w,
-                v,
-            },
-            &mut self.side,
-            bus,
-        )
+        let inside = |r: (u32, u32)| (r.0..=r.1).contains(&self.core.pc);
+        self.loop_range().is_some_and(inside) && code.reached(a.addr, a.w, self.chip())
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// The memory that holds the code of the innermost loop.
+    pub(super) fn loop_code(&self) -> Option<mem::CodeSpan> {
+        let (top, end) = self.loop_range()?;
+        let visa = mem::space(top) == Space::Sw || self.ext_is_visa(top);
+        mem::CodeSpan::new((top, end), visa, self.chip())
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// The three instructions the 5-stage pipeline has fetched when the one at `pc` executes, as
+    /// far as they are in the innermost loop (PGR 4-58; EE-345 listing 7 relies on it). A loop that ends before
+    /// them fetches other addresses, and their entries go unused.
+    fn loop_fetches(&mut self, pc: u32) -> Vec<Prefetch> {
+        let Some((top, end)) = self.loop_range() else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(3);
+        let mut addr = pc;
+        for k in 0..4 {
+            let at = self.core.insns + k;
+            let fetched = self.core.loop_word(at, addr);
+            let Some((word, visa)) = fetched.or_else(|| self.code_word(addr)) else {
+                break;
+            };
+            if k > 0 {
+                out.push(Prefetch {
+                    addr,
+                    word,
+                    kind: PrefetchKind::Loop { at, visa },
+                });
+            }
+            let size = if visa {
+                self.decode(word, visa).map_or(1, |i| i.size() as u32)
+            } else {
+                1
+            };
+            addr = if addr == end { top } else { addr + size };
+        }
+        out
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
+    /// Write one move slot. While a rewritten instruction still executes as fetched
+    /// (`PrefetchKind::Loop`) and its block has switched back to 32-bit mode (e.g. `FINAL_INIT` clearing `SYSCTL.IMDW0`), a write
+    /// that now lands in internal ROM or reserved space is ignored as on silicon instead of
+    /// halting.
+    fn write_move_slot(&mut self, wr: MemWrite, bus: &mut dyn SharcBus) -> Result<(), MemErr> {
+        let r = self.core.mem_write(wr, &mut self.side, bus);
+        if let Err(MemErr::Fault(f)) = r {
+            if self.core.loop_word(self.core.insns, self.core.pc).is_some()
+                && wr.addr == self.core.pc
+                && matches!(f.region, mem::Region::Rom | mem::Region::Reserved)
+            {
+                return Ok(());
+            }
+        }
+        r
     }
 
     // TRLC-LINKS: REQ-SIM-002
@@ -4304,7 +4479,7 @@ impl Sharc {
         // fixed-point operand after a floating-point multiply (PGR 4-118)
         self.cost.hazard += u32::from(prev.fmul && info.fixed);
         self.cost.hazard += cond_branch_stall(insn, &prev);
-        // DM and PM accesses to the same internal block (PGR 4-110)
+        // DM and PM accesses to the same internal block (PGR 7-20)
         self.cost.hazard += self.block_pair_stall(insn);
         // back-to-back IOP peripheral writes (PGR 7-9)
         if prev.iop_write && peripheral_store(insn) {
@@ -4676,6 +4851,22 @@ struct MoveAccess<'a> {
 }
 
 impl MoveAccess<'_> {
+    // TRLC-LINKS: REQ-SIM-002
+    /// The source of the implicit PEy store in SIMD mode (PGR 2-13, 6-4, 6-26; PRM 7-4):
+    /// the complement register when one exists, the same DAG register (shared by both PEs,
+    /// using its pre-modify value), or the same immediate.
+    fn second_store(&self) -> Option<MoveReg> {
+        if !(self.implicit_ok && self.pm.ey) {
+            return None;
+        }
+        match (self.comp, self.pm.mv.reg) {
+            (Some(cu), _) => Some(MoveReg::Reg(cu)),
+            (None, MoveReg::Reg(u)) if u.is_dag() => Some(self.pm.mv.reg),
+            (None, MoveReg::Imm(_)) => Some(self.pm.mv.reg),
+            _ => None,
+        }
+    }
+
     // TRLC-LINKS: REQ-SIM-002
     /// The address of the second load of a move into a data register: a broadcast reads the
     /// same address (in PEy in SIMD, else PEx), an implicit SIMD load the next one.

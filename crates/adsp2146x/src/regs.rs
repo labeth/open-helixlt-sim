@@ -24,6 +24,7 @@ pub(crate) enum Blk {
     Spi,
     Tmr,
     Ep,
+    Sdram,
     Mtm,
     Sport,
     Pcg,

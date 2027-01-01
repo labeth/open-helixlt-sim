@@ -1,5 +1,5 @@
 // ENGMODEL-OWNER-UNIT: FU-SHARC
-//! One instruction loads and stores the same word: DM is first (PGR 4-110), also where the word
+//! One instruction loads and stores the same word: DM is first (PGR 7-20), also where the word
 //! pairs of SIMD overlap by one word only (PGR 7-42), and the watch (`SHARC_SAME_WORD`) reports it.
 
 mod common;
@@ -162,4 +162,41 @@ fn the_report_says_which_words_met() {
         format!("same word: {words}")
     );
     assert!(watch.summary().starts_with("same word: 1 places, in 100 "));
+}
+
+// TRLC-LINKS: REQ-SIM-002
+/// `dual.s`, assembled and linked, in a core that watches.
+fn dual_s() -> Sharc {
+    let options = sharc_as::Options::default();
+    let (obj, d) = sharc_as::assemble_str("dual.s", include_str!("dual.s"), &options);
+    let obj = obj.unwrap_or_else(|| panic!("{:?}", d.errors));
+    let map = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../open-sharc-toolchain/crates/sharc-ld/mem/adsp21469.mem"
+    );
+    let map = std::fs::read_to_string(map).unwrap();
+    let map = sharc_ld::memory::MemoryMap::parse(&map).unwrap();
+    let input = sharc_ld::Input {
+        name: "dual.s".into(),
+        obj,
+    };
+    let out = sharc_ld::link(&[input], &map, &sharc_ld::Options::default());
+    let out = out.unwrap_or_else(|e| panic!("{}", e.0));
+    let mut s = Sharc::new(450_000_000);
+    s.watch_same_word();
+    sharc::elf::load_elf(&mut s, &out.exe.to_bytes()).unwrap();
+    s
+}
+
+/// The program for a chip: 1099 and 1100 with DM first; the watch names both of its instructions.
+// TRLC-LINKS: REQ-SIM-002, REQ-SIM-009
+#[test]
+fn dual_s_tells_the_order() {
+    for tier in TIERS {
+        let (s, loaded) = run(dual_s(), tier, 1);
+        assert_eq!((loaded[0], fx(&s, 4)), (1099, 1100), "{tier:?}");
+        let watch = s.same_word.as_ref().unwrap();
+        let stores: Vec<_> = watch.places.values().map(|m| m.stores).collect();
+        assert_eq!(stores, [[false, true], [true, false]], "{tier:?}");
+    }
 }

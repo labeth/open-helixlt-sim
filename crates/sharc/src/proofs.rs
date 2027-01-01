@@ -6,7 +6,10 @@
 #![cfg(kani)]
 
 use crate::core::{CircBuf, Core};
-use crate::mem::{locate, space, Space, Width, BLOCK_SHORTS};
+use crate::mem::{
+    locate, locate_for, ram_shorts_for, space, InternalMem, Space, Width, BLOCK_SHORTS,
+};
+use sharc_chip::Chip;
 
 /// Circular-buffer post-modify (PGR 6-23): with the index inside the buffer and a modifier no
 /// longer than the buffer (the PGR's condition for the equations), the new index stays inside
@@ -87,4 +90,23 @@ fn internal_address_resolves_inside_a_block() {
     kani::cover!(matches!(r, Some((3, _, 3))));
     kani::cover!(r.is_none() && sp == Space::Nw);
     kani::cover!(plus && matches!(r, Some((0, 0x2_0000, 3))));
+}
+
+/// The direct normal-word path accepts exactly complete SRAM words in each chip's map.
+// TRLC-LINKS: REQ-SIM-002
+#[kani::proof]
+#[kani::unwind(5)]
+fn normal_word_bounds_match_physical_sram() {
+    let addr: u32 = kani::any();
+    let idx: usize = kani::any();
+    kani::assume(idx < Chip::ALL.len());
+    let chip = Chip::ALL[idx];
+    let expected = locate_for(addr, Width::W32, chip).filter(|&(b, s, n)| {
+        let (lo, hi) = ram_shorts_for(b, chip);
+        s >= lo && s + n - 1 <= hi
+    });
+    let actual = InternalMem::nw32_for(addr, chip);
+    assert_eq!(actual, expected.map(|(b, s, _)| (b, s)));
+    kani::cover!(chip == Chip::Adsp21371 && actual.is_some());
+    kani::cover!(chip == Chip::Adsp21371 && addr == 0x9_0000 && actual.is_none());
 }

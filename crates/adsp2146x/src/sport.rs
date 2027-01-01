@@ -404,6 +404,31 @@ fn same_timing(a: &Timing, b: &Timing) -> bool {
     per > 0 && (d % per <= 1 || per - d % per <= 1)
 }
 
+// TRLC-LINKS: REQ-SIM-008
+fn sport_int_dma_mask(k: usize, wm: u32) -> u32 {
+    // 2137x HWR tables 2-2, 2-10: internal DMA indices are 19-bit offsets from 0x80000.
+    if k == usize::from(IIA) || k == usize::from(IIB) {
+        0x7FFFF
+    } else if k == usize::from(CPA) || k == usize::from(CPB) {
+        0xFFFFF
+    } else {
+        wm
+    }
+}
+
+// TRLC-LINKS: REQ-SIM-008
+fn sport_reg_attr(k: usize, periph: &sharc_chip::PeriphSpec) -> (u32, u8, u32) {
+    let (mut wm, mut fl, w1c) = REG_ATTR[k];
+    if !periph.sport_ext_dma {
+        wm = sport_int_dma_mask(k, wm);
+    }
+    if !periph.sport_has_spctln && k == SPCTLN as usize {
+        wm = 0;
+        fl = RO;
+    }
+    (wm, fl, w1c)
+}
+
 impl Adsp2146x {
     // TRLC-LINKS: REQ-SIM-008
     pub(crate) fn sport_init(&mut self) {
@@ -423,10 +448,11 @@ impl Adsp2146x {
     // TRLC-LINKS: REQ-SIM-008
     /// Add the registers of SPORT `n`.
     fn sport_regs(&mut self, n: usize) -> [usize; NREG] {
+        let periph = self.spec().periph;
         let mut reg = [0usize; NREG];
         for (k, name) in sport_reg_names(n).iter().enumerate() {
             let addr = appb_addr(name);
-            let (wm, fl, w1c) = REG_ATTR[k];
+            let (wm, fl, w1c) = sport_reg_attr(k, &periph);
             reg[k] = self.r.add(
                 (addr, name.clone()),
                 (0, wm, w1c, fl),
@@ -452,7 +478,7 @@ impl Adsp2146x {
             c: cc,
             cp: Some(cp),
             tcb: vec![cp, cc, im, ii],
-            ext: true,
+            ext: self.spec().periph.sport_ext_dma,
             tcb_cyc: 26,
             req: crate::arb::Req::sport(n, c),
             ..Default::default()

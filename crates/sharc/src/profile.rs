@@ -104,6 +104,12 @@ struct Retire {
     loop_end: Option<u32>,
 }
 
+/// The cycles of an interrupt entry from `chip`'s ISA specification (4 classic PGR 4-36,
+/// 11 SHARC+ PRM 4-70).
+fn entry_cycles(chip: sharc_chip::Chip) -> u32 {
+    chip.spec().isa.irq_entry_cycles
+}
+
 /// The profile.
 #[derive(Debug, Default)]
 pub struct Profiler {
@@ -120,6 +126,8 @@ pub struct Profiler {
     pending: Option<Pending>,
     names: Option<Arc<DebugInfo>>,
     block_ivt: Option<u8>,
+    /// Cycles of an interrupt entry.
+    entry: u32,
     pub blocks: Vec<Block>,
     cur: Option<Block>,
     last_cycle: u64,
@@ -136,6 +144,7 @@ impl Profiler {
         let p = Arc::new(Mutex::new(Profiler {
             names: names.map(Arc::new),
             block_ivt,
+            entry: entry_cycles(sim.chip()),
             stack: vec!["[start]".into()],
             stack_irq: vec![false],
             ..Default::default()
@@ -197,10 +206,10 @@ impl Profiler {
         }
     }
 
-    /// Interrupt `i` entered at `cycle`: four entry cycles, a new block at the block
+    /// Interrupt `i` entered at `cycle`: its entry cycles, a new block at the block
     /// interrupt, and the interrupt's frame.
     fn interrupt(&mut self, i: u8, cycle: u64) {
-        self.interrupt_entry += 4;
+        self.interrupt_entry += u64::from(self.entry);
         if Some(i) == self.block_ivt {
             if let Some(b) = self.cur.take() {
                 self.blocks.push(b);
@@ -211,7 +220,7 @@ impl Profiler {
             });
         }
         if let Some(b) = &mut self.cur {
-            b.total += 4;
+            b.total += u64::from(self.entry);
         }
         self.stack.push(format!("[{}]", ivt::name(i)));
         self.stack_irq.push(true);

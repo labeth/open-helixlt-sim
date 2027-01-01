@@ -1,9 +1,10 @@
 // ENGMODEL-OWNER-UNIT: FU-ADSP2146X
-//! On-chip peripherals of the ADSP-2146x SHARC (modelled part: ADSP-21469), everything in the
+//! On-chip peripherals of the ADSP-21469 and ADSP-21489 SHARC, everything in the
 //! peripheral IOP space 0x00000-0x2FFFF.
 //!
 //! Sources: ADSP-214xx SHARC Processor Hardware Reference rev 1.1 (cited `HWR p-n`, 2146x
-//! variant only), ADSP-21467/21469 data sheet rev B (`DS`), SHARC Processor Programming
+//! and 2148x variants), ADSP-21467/21469 data sheet rev B (`DS`), ADSP-2148x data sheet
+//! rev I (21489), SHARC Processor Programming
 //! Reference rev 2.4 (`PGR`), loader manual. Ambiguities: `docs/open-questions.md`, section
 //! `adsp2146x`.
 //!
@@ -37,6 +38,7 @@ mod mtm;
 mod pcg;
 mod pwm;
 mod regs;
+mod sdram;
 mod sf;
 mod spdif;
 mod spi;
@@ -45,6 +47,8 @@ mod sru;
 mod sys;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_21489;
 #[cfg(test)]
 mod tests_acc;
 #[cfg(test)]
@@ -68,6 +72,7 @@ pub use idp::PdapPeer;
 pub use irq::{src as irq_src, VEC_P0};
 pub use lp::LinkPeer;
 pub use regs::IOP_SIZE;
+pub use sharc_chip::{Chip, ChipSpec, ExtMemKind};
 pub use sport::{word_at, AudioClockPins, AudioPeer, ExtAudioClock, FrameReq};
 pub use sru::{dest, sig};
 
@@ -157,16 +162,15 @@ pub enum ResetKind {
     Running,
 }
 
-/// Board-level strapping and clock input.
+/// Board-level strapping and clock input (chip identity is passed via [`Chip`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
 pub struct Config {
     /// CLKIN frequency.
     pub clkin_hz: u64,
-    /// CLK_CFG1-0 (DS: 00 = 6:1, 01 = 32:1, 10 = 16:1).
+    /// CLK_CFG1-0 (reset PLL ratio from `ChipSpec::clock.clk_cfg_pllm`).
     pub clk_cfg: u8,
-    /// BOOT_CFG2-0 (DS table 8: 000 SPI slave, 001 SPI master, 010 AMI, 011 no boot,
-    /// 100 link port 0).
+    /// BOOT_CFG2-0 (000 SPI slave, 001 SPI master, 010 AMI, 011 no boot, 100 link port 0).
     pub boot_cfg: u8,
 }
 
@@ -256,6 +260,7 @@ pub(crate) enum Ev {
     TmrSeg(u8),
     Ddr2Init,
     Ddr2CalDone,
+    SdramInit,
     EpDma(u8),
     Mtm,
     Sport(u8),
@@ -272,11 +277,23 @@ pub(crate) enum Ev {
     SrcMute(u8),
 }
 
+// TRLC-LINKS: REQ-SIM-008
+/// Whether an appendix B owner note such as `"ADSP-2147x/2148x watchdog"` names `family`.
+fn names_family(note: &str, family: &str) -> bool {
+    family
+        .strip_prefix("ADSP-")
+        .is_some_and(|digits| note.contains(digits))
+}
+
 /// The peripheral side of one ADSP-2146x.
 #[derive(Clone)]
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
 // ENGMODEL-LINKS: IF-ADSP2146X-PERIPH, IF-CPU-PORT
 pub struct Adsp2146x {
+    /// Processor hardware variant fixed at construction.
+    #[cfg_attr(feature = "snapshot", serde(default))]
+    chip: Chip,
+    sdram: sdram::SdramState,
     pub(crate) r: regs::RegFile,
     pub(crate) sched: Scheduler<Ev>,
     pub(crate) cfg: Config,
@@ -360,7 +377,8 @@ const BLOCK_READS: [(regs::Blk, ReadFn); 16] = [
 
 /// Blocks with their own write handling; a handler returns false for a write to be stored
 /// as plain.
-const BLOCK_WRITES: [(regs::Blk, WriteFn); 18] = [
+const BLOCK_WRITES: [(regs::Blk, WriteFn); 19] = [
+    (regs::Blk::Sdram, Adsp2146x::sdram_write),
     (regs::Blk::Irq, Adsp2146x::irq_write),
     (regs::Blk::Sys, Adsp2146x::sys_write),
     (regs::Blk::Sru, Adsp2146x::sru_write),
@@ -381,11 +399,28 @@ const BLOCK_WRITES: [(regs::Blk, WriteFn); 18] = [
     (regs::Blk::Pwm, Adsp2146x::pwm_write),
 ];
 
+// TRLC-LINKS: REQ-SIM-008
+fn is_ddr2_reg_name(name: &str) -> bool {
+    name.starts_with("DDR2")
+        || name.starts_with("DLL")
+        || matches!(name, "BMAX" | "BCOUNT" | "SYSTAT")
+}
+
 impl Adsp2146x {
     // TRLC-LINKS: REQ-SIM-008
-    /// Builds the chip; call [`Adsp2146x::reset`] with `ResetKind::PowerOn` before use.
+    /// Builds an ADSP-21469 peripheral set; call [`Adsp2146x::reset`] with `ResetKind::PowerOn`
+    /// before use.
     pub fn new(cfg: Config) -> Self {
+        Self::for_chip(Chip::Adsp21469, cfg)
+    }
+
+    // TRLC-LINKS: REQ-SIM-008
+    /// Builds the peripheral set for `chip` from its [`ChipSpec`] description.
+    /// Call [`Adsp2146x::reset`] with `ResetKind::PowerOn` before use.
+    pub fn for_chip(chip: Chip, cfg: Config) -> Self {
         let mut p = Adsp2146x {
+            chip,
+            sdram: Default::default(),
             r: regs::RegFile::new(),
             sched: Scheduler::new(),
             cfg,
@@ -428,27 +463,75 @@ impl Adsp2146x {
     }
 
     // TRLC-LINKS: REQ-SIM-008
+    /// The selected processor variant.
+    #[inline]
+    pub fn chip(&self) -> Chip {
+        self.chip
+    }
+
+    // TRLC-LINKS: REQ-SIM-008
+    /// Static hardware description of the selected processor.
+    #[inline]
+    pub fn spec(&self) -> &'static ChipSpec {
+        self.chip.spec()
+    }
+
+    // TRLC-LINKS: REQ-SIM-008
     fn init_blocks(&mut self) {
         let p = self;
+        let spec = p.spec();
         p.irq_init();
         p.sys_init();
         p.sru_init();
         p.spi_init();
         p.timer_init();
         p.ep_init();
+        if matches!(spec.ext_mem.kind, ExtMemKind::Sdram(_)) {
+            p.sdram_init();
+        }
         p.mtm_init();
         p.sport_init();
         p.pcg_init();
         p.uart_init();
         p.twi_init();
-        p.lp_init();
-        p.acc_init();
+        if spec.periph.has_link_ports {
+            p.lp_init();
+        }
+        if spec.periph.has_accelerators {
+            p.acc_init();
+            p.fft_init();
+        }
         p.asrc_init();
         p.idp_init();
         p.spdif_init();
-        p.fft_init();
         p.pwm_init();
         p.appb_fill();
+    }
+
+    // TRLC-LINKS: REQ-SIM-008
+    /// Whether appendix B entry `(name, addr)` belongs to a block absent on this chip.
+    fn reg_absent(&self, name: &str, addr: u32) -> Option<&'static str> {
+        let spec = self.spec();
+        if !matches!(spec.ext_mem.kind, ExtMemKind::Ddr2) && is_ddr2_reg_name(name) {
+            return Some("ADSP-2146x");
+        }
+        let pmctl1 = name == "PMCTL1";
+        // (the block is on this chip, the register is the block's, the block's owners)
+        let blocks = [
+            (
+                spec.periph.has_link_ports,
+                (0x4C00..=0x4C3F).contains(&addr),
+                "ADSP-2146x",
+            ),
+            (
+                spec.periph.has_accelerators,
+                (0x5000..=0x53FF).contains(&addr),
+                "ADSP-214xx",
+            ),
+            (spec.clock.has_pmctl1, pmctl1, "ADSP-214xx"),
+        ];
+        let absent = blocks.iter().find(|b| !b.0 && b.1)?;
+        Some(absent.2)
     }
 
     // TRLC-LINKS: REQ-SIM-008
@@ -456,9 +539,16 @@ impl Adsp2146x {
     /// reset value; registers of other variants are remembered for precise reporting.
     fn appb_fill(&mut self) {
         for &(name, addr, rst, other, _undef) in appb::APPB {
-            if !other.is_empty() {
+            if self.r.lookup(addr).is_some() {
+                continue;
+            }
+            if let Some(owner) = self.reg_absent(name, addr) {
+                self.foreign.insert(addr, (name, owner));
+                continue;
+            }
+            if !other.is_empty() && !names_family(other, self.spec().family) {
                 self.foreign.insert(addr, (name, other));
-            } else if self.r.lookup(addr).is_none() {
+            } else {
                 self.r.stub((addr, name), rst, 0xFFFF_FFFF);
             }
         }
@@ -468,7 +558,8 @@ impl Adsp2146x {
     fn unmapped(&mut self, addr: u32, what: String) {
         match self.foreign.get(&addr) {
             Some(&(name, other)) => self.unimpl(format!(
-                "{what} of {name} ({addr:#07x}): {other} register, not present on ADSP-2146x"
+                "{what} of {name} ({addr:#07x}): {other} register, not present on {}",
+                self.spec().part_name
             )),
             None => self.unimpl(format!("{what} of unmapped IOP address {addr:#07x}")),
         }
@@ -504,6 +595,7 @@ impl Adsp2146x {
         }
         self.tmr_reset(link);
         self.ep_reset();
+        self.sdram_reset(kind);
         self.mtm_reset();
         self.sport_reset();
         self.pcg_reset();
@@ -689,9 +781,12 @@ impl Adsp2146x {
             | Ev::SpiSlaveFrame(_)
             | Ev::UartTx
             | Ev::Twi => self.serial_event(ev, link),
-            Ev::TmrStart(_) | Ev::TmrSeg(_) | Ev::Pwm(_) | Ev::Ddr2Init | Ev::Ddr2CalDone => {
-                self.timing_event(ev, link)
-            }
+            Ev::TmrStart(_)
+            | Ev::TmrSeg(_)
+            | Ev::Pwm(_)
+            | Ev::Ddr2Init
+            | Ev::Ddr2CalDone
+            | Ev::SdramInit => self.timing_event(ev, link),
             Ev::EpDma(_) | Ev::Mtm | Ev::Lp(_) | Ev::Acc | Ev::Fft => self.dma_event(ev, link),
             Ev::Sport(_) | Ev::Idp(_) | Ev::Dit | Ev::Pdap | Ev::Dir | Ev::SrcMute(_) => {
                 self.audio_event(ev, link)
@@ -721,6 +816,7 @@ impl Adsp2146x {
             Ev::Pwm(g) => self.pwm_event(g as usize, link),
             Ev::Ddr2Init => self.ddr2_init_done(),
             Ev::Ddr2CalDone => self.ddr2_cal_done(),
+            Ev::SdramInit => self.sdram_init_done(),
             _ => unreachable!("not a timing event: {ev:?}"),
         }
     }

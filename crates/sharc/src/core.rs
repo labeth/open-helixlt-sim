@@ -5,7 +5,9 @@
 use crate::float::MASK40;
 use crate::mem::{self, CoreSide, ExtAccess, ExtTiming, MemWrite, SharcBus, Space, Width};
 use crate::pe::Pe;
-use crate::regs::{astat as A, ivt, mode1 as M1, mode2 as M2, stky as S, sysctl as SC};
+use crate::regs::{
+    astat as A, ivt, mode1 as M1, mode2 as M2, stky as S, sysctl as SC, sysctl_plus,
+};
 use sharc_isa::Ureg;
 
 /// Pseudo register code used to track SYSCTL's one-cycle effect latency (PGR A-45).
@@ -234,6 +236,29 @@ impl ICache {
     }
 }
 
+/// An instruction that is in the pipeline already: the word fetched at `addr`. Words fetched
+/// before an IDLE are saved to the bytes of `(addr, word, visa)`, the form before there was `Loop`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub struct Prefetch {
+    pub addr: u32,
+    pub word: u64,
+    pub kind: PrefetchKind,
+}
+
+/// Why a fetched word is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+pub enum PrefetchKind {
+    /// Fetched before an IDLE, 48-bit instruction.
+    Isa,
+    /// Fetched before an IDLE, VISA parcels.
+    Visa,
+    /// A store of the loop has rewritten it since; it executes as instruction number `at`
+    /// (`Core::insns`).
+    Loop { at: u64, visa: bool },
+}
+
 /// The SHARC core state.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
@@ -260,10 +285,10 @@ pub struct Core {
     /// Core IOP registers 0x30020-0x300BF not otherwise modelled (breakpoint registers etc.).
     #[cfg_attr(feature = "snapshot", serde(with = "sim_core::snap::arr"))]
     pub iop_core: [u32; 0xA0],
-    /// The SHARC+ vector table and interrupt registers (PRM table 4-46) instead of the 2146x
-    /// ones; set by `Sharc::set_cpu`, not saved (the 2146x snapshot is unchanged).
+    /// The processor this core models (`Sharc::set_chip` / `Sharc::set_cpu`; not saved, so
+    /// the 2146x snapshot bytes are unchanged).
     #[cfg_attr(feature = "snapshot", serde(skip))]
-    pub plus_ivt: bool,
+    pub chip: sharc_chip::Chip,
 
     /// Address of the next instruction to execute.
     pub pc: u32,
@@ -281,9 +306,8 @@ pub struct Core {
     /// first allowed boundary (PGR table 4-10, loader manual 5-31).
     pub pending_irq: Option<u8>,
     pub idle: bool,
-    /// Instruction words already in the pipeline when IDLE suspended the sequencer (PGR table
-    /// 4-12): (address, word, visa). They execute from here unless the flow changes.
-    pub prefetch: Vec<(u32, u64, bool)>,
+    /// Already fetched instructions execute from here unless the flow changes.
+    pub prefetch: Vec<Prefetch>,
     /// Boot idle: the boot peripheral's interrupt is serviced regardless of masks (PGR 4-29).
     pub boot: bool,
     pub latent: Vec<Latent>,
@@ -323,7 +347,7 @@ impl Default for Core {
             sysctl: 0,
             brkctl: 0,
             iop_core: [0; 0xA0],
-            plus_ivt: false,
+            chip: sharc_chip::Chip::Adsp21469,
             pc: 0,
             pcstk: [0; PCSTK_DEPTH],
             pcstkp: 0,
@@ -512,6 +536,34 @@ impl Core {
         self.lsp.checked_sub(1).map(|i| self.loops[i])
     }
     // TRLC-LINKS: REQ-SIM-002
+    /// Whether the kept words are those of a loop that rewrites itself (else of an IDLE).
+    pub(crate) fn keeps_loop_words(&self) -> bool {
+        matches!(
+            self.prefetch.first(),
+            Some(Prefetch {
+                kind: PrefetchKind::Loop { .. },
+                ..
+            })
+        )
+    }
+    // TRLC-LINKS: REQ-SIM-002
+    /// Keep `p`, unless a word fetched for the same instruction before an earlier store is kept.
+    pub(crate) fn keep_loop_word(&mut self, p: Prefetch) {
+        let same = |q: &Prefetch| q.addr == p.addr && q.kind == p.kind;
+        if !self.prefetch.iter().any(same) {
+            self.prefetch.push(p);
+        }
+    }
+    // TRLC-LINKS: REQ-SIM-002
+    /// The word (and whether it is VISA) kept for the instruction at `pc` that executes as
+    /// number `n` (`Core::insns`).
+    pub(crate) fn loop_word(&self, n: u64, pc: u32) -> Option<(u64, bool)> {
+        self.prefetch.iter().find_map(|p| match p.kind {
+            PrefetchKind::Loop { at, visa } if at == n && p.addr == pc => Some((p.word, visa)),
+            _ => None,
+        })
+    }
+    // TRLC-LINKS: REQ-SIM-002
     /// Push the status stack, applying MMASK to MODE1 (PGR 4-14, 4-40).
     pub fn sts_push(&mut self) {
         if self.ssp >= STS_DEPTH {
@@ -569,7 +621,7 @@ impl Core {
     /// has no such interrupt (a 2146x peripheral interrupt on a SHARC+ core). SHARC+: IRPTL bit
     /// = interrupt number (PRM table 4-46; LIRPTL removed).
     fn latch_bit(&self, idx: u8) -> Option<(bool, u8)> {
-        if self.plus_ivt {
+        if self.chip.is_plus() {
             ivt::plus_number(idx).map(|n| (false, n))
         } else {
             Some(ivt::latch_bit(idx))
@@ -652,7 +704,7 @@ impl Core {
             }
             a
         };
-        if self.plus_ivt {
+        if self.chip.is_plus() {
             &ivt::PLUS_TABLE
         } else {
             &ORDER_2146X
@@ -676,9 +728,16 @@ impl Core {
     }
 
     // TRLC-LINKS: REQ-SIM-002
+    /// Static hardware description of the selected processor.
+    #[inline]
+    pub fn spec(&self) -> &'static sharc_chip::ChipSpec {
+        self.chip.spec()
+    }
+
+    // TRLC-LINKS: REQ-SIM-002
     /// The vector address of interrupt `idx`: four instructions per vector.
     pub fn vector(&self, idx: u8) -> u32 {
-        let pos = if self.plus_ivt {
+        let pos = if self.chip.is_plus() {
             ivt::plus_number(idx).unwrap_or(0)
         } else {
             idx
@@ -693,7 +752,7 @@ impl Core {
         if self.irptl == 0 && self.lirptl & 0x3FF == 0 {
             return None;
         }
-        if !self.plus_ivt {
+        if !self.chip.is_plus() {
             return self.recognize_2146x();
         }
         self.recognize_in_order()
@@ -739,15 +798,29 @@ impl Core {
     }
 
     // TRLC-LINKS: REQ-SIM-002
-    /// IVT base: internal RAM 0x8C000 when SYSCTL.IIVT, else ROM 0x80000 (PGR 7-27, DS table 3).
-    /// SHARC+: the start of L1 block 0, ISA 0x90000, with IIVT (PRM table 4-47, table 30-8
-    /// p. 30-12 printed "0x900000"; open question #sp-ivt); the L2 boot ROM table without it is
-    /// not modelled (the same address is used).
+    /// IVT base from [`sharc_chip::MemMap`]: internal RAM when `SYSCTL.IIVT`, else ROM
+    /// (PGR 7-27, DS table 3, 2137x HWR 17-27). SHARC+: see `plus_ivt_base`.
     pub fn ivt_base(&self) -> u32 {
-        match (self.plus_ivt, self.sysctl & SC::IIVT != 0) {
-            (true, _) => 0x9_0000,
-            (false, true) => 0x8_C000,
-            (false, false) => 0x8_0000,
+        let iivt = self.sysctl & SC::IIVT != 0;
+        if self.chip.is_plus() {
+            self.plus_ivt_base(iivt)
+        } else if iivt {
+            self.spec().mem.ivt_ram_pm
+        } else {
+            self.spec().mem.ivt_rom_pm
+        }
+    }
+
+    // TRLC-LINKS: REQ-SIM-002, REQ-SIM-008
+    /// SHARC+ IVT base (PRM table 4-47): with IIVT, whatever EIVT is, the start of L1 block 0,
+    /// ISA 0x90000 (table 30-8 p. 30-12 printed "0x900000"; open question #sp-ivt); with EIVT
+    /// alone L3, ISA 0x400000 (table 30-8 p. 30-11). With neither it is in the L2 boot ROM,
+    /// which is not modelled: the L1 address is used.
+    fn plus_ivt_base(&self, iivt: bool) -> u32 {
+        if !iivt && self.sysctl & sysctl_plus::EIVT != 0 {
+            0x40_0000
+        } else {
+            0x9_0000
         }
     }
 
@@ -1129,7 +1202,7 @@ impl Core {
             Ureg::MODE1 => self.set_mode1(w),
             Ureg::MODE2 => {
                 let old = self.mode2;
-                let m = M2::WRITABLE | if self.plus_ivt { M2::SLOWLOOP } else { 0 };
+                let m = M2::WRITABLE | if self.chip.is_plus() { M2::SLOWLOOP } else { 0 };
                 self.mode2 = (self.mode2 & !m) | (w & m);
                 self.note_latent(Ureg::MODE2, old);
             }
@@ -1202,9 +1275,10 @@ impl Core {
     // TRLC-LINKS: REQ-SIM-002
     /// Reset (PGR table A-18): registers to their reset values; memory is kept.
     pub fn reset(&mut self) {
-        let iop = self.iop_core;
+        let (iop, chip) = (self.iop_core, self.chip);
         *self = Core::default();
         self.iop_core = iop;
+        self.chip = chip;
         self.update_stack_flags();
     }
 }
@@ -1253,6 +1327,19 @@ pub enum MemErr {
     Stall,
 }
 
+// TRLC-LINKS: REQ-SIM-002
+/// "The LW mnemonic is not applicable to external memory" (ADSP-214xx HWR 4-170): a long word
+/// access there faults on classic SHARC parts. The SHARC+ manuals state no such restriction.
+fn check_ext_width(addr: u32, w: Width, side: &CoreSide) -> Result<(), MemErr> {
+    if w == Width::W64 && !side.mem.chip.spec().mem.ext_lw_allowed {
+        return Err(MemErr::Fault(mem::Fault {
+            addr,
+            region: mem::Region::ExternalLongWord,
+        }));
+    }
+    Ok(())
+}
+
 impl Core {
     // TRLC-LINKS: REQ-SIM-002
     /// Choose the access width for a transfer of register `u` at `addr` (PGR 2-11, 6-4, 7-44).
@@ -1289,7 +1376,9 @@ impl Core {
     }
 
     // TRLC-LINKS: REQ-SIM-002
-    /// SYSCTL.IMDWx for the block of a normal-word address (PGR A-45).
+    /// SYSCTL.IMDWx for the block of a normal-word address (PGR A-45, PRM table 30-8). Both
+    /// maps place block `b` in the 0x20000 normal words from 0x80000 + 0x20000*b: the
+    /// ADSP-2156x L1 blocks start at 0x90000, 0xB0000, 0xC0000 and 0xE0000 (DS-2156x table 2).
     pub fn imdw(&self, addr: u32) -> bool {
         let b = ((addr - 0x8_0000) >> 17) & 3;
         self.eff(SYSCTL_LAT, self.sysctl) & (SC::IMDW0 << b) != 0
@@ -1310,6 +1399,7 @@ impl Core {
                 self.iop_read(addr, side, bus)
             }
             Space::Ext => {
+                check_ext_width(addr, w, side)?;
                 side.ext_accesses += 1;
                 let at = side.now() + side.ext_ps;
                 let k = ExtAccess::Read;
@@ -1369,6 +1459,7 @@ impl Core {
                 self.iop_write(wr, side, bus)
             }
             Space::Ext => {
+                check_ext_width(addr, w, side)?;
                 side.mem_writes += 1;
                 let at = side.now() + side.ext_ps;
                 let k = ExtAccess::Write;
@@ -1420,13 +1511,18 @@ impl Core {
         }
     }
     // TRLC-LINKS: REQ-SIM-002
+    /// SYSCTL takes `v`, with one instruction of effect latency on the data width bits (PGR
+    /// A-45, PRM 6-21).
+    pub(crate) fn set_sysctl(&mut self, v: u32, side: &mut CoreSide) {
+        let old = std::mem::replace(&mut self.sysctl, v);
+        side.sysctl = v;
+        self.note_latent(SYSCTL_LAT, old);
+    }
+    // TRLC-LINKS: REQ-SIM-002
     pub fn core_iop_write(&mut self, addr: u32, v: u32, side: &mut CoreSide) {
         match addr {
             0x3_0024 => {
-                let old = self.sysctl;
-                self.sysctl = v;
-                side.sysctl = v;
-                self.note_latent(SYSCTL_LAT, old);
+                self.set_sysctl(v, side);
                 if v & SC::SRST != 0 {
                     side.report("SYSCTL.SRST software reset requested".into());
                 }

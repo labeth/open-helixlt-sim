@@ -425,7 +425,8 @@ const IN2_0: u16 = 32;
 const PIN2_0: u16 = 38;
 const PBEN2_0: u16 = 41;
 const DPI_PIN_STAT: u16 = 44;
-const NREG: usize = 45;
+const DAI_PIN_PULLUP: u16 = 45;
+const NREG: usize = 46;
 
 #[derive(Clone, Copy)]
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
@@ -445,7 +446,7 @@ pub(crate) struct SruState {
     dest_field: Vec<i16>,
     tab: Option<Box<Tables>>,
     lvl: Vec<bool>,
-    ext_dai: [bool; 21],
+    ext_dai: [Option<bool>; 21],
     ext_dpi: [bool; 15],
     pin_dai: [bool; 21],
     pin_dpi: [bool; 15],
@@ -868,6 +869,13 @@ impl Adsp2146x {
             }
         }
         let mut reg = vec![0usize; NREG];
+        if self.spec().periph.has_dai_pin_pullup {
+            reg[DAI_PIN_PULLUP as usize] = self.r.add(
+                (0x247d, "DAI_PIN_PULLUP"),
+                (0xfffff, 0xfffff, 0, 0),
+                (Blk::Sru, DAI_PIN_PULLUP, 0),
+            );
+        }
         for (id, addr, name, rst, wm, fl) in sru_reg_specs() {
             let wm = field_mask(&fields, id) | wm;
             reg[id as usize] = self
@@ -894,7 +902,7 @@ impl Adsp2146x {
         for x in (d::MISCA..d::DAI_INT22 + 6).chain(d::FLAG_I..d::MISCB + 9) {
             st.watched[x as usize] = true;
         }
-        st.ext_dai = [true; 21];
+        st.ext_dai = [None; 21];
         st.ext_dpi = [true; 15];
         st.pin_dai = [true; 21];
         st.pin_dpi = [true; 15];
@@ -956,7 +964,12 @@ impl Adsp2146x {
             return self.dest_level_d(pb, depth);
         }
         match port {
-            Port::Dai => self.sru.ext_dai[pin as usize],
+            // 2137x HWR appendix A: an external driver overrides the pull-up.
+            // Treat an undriven pin with no pull-up as low.
+            Port::Dai => self.sru.ext_dai[pin as usize].unwrap_or_else(|| {
+                !self.spec().periph.has_dai_pin_pullup
+                    || self.r.v(self.sru.reg[DAI_PIN_PULLUP as usize]) & (1 << (pin - 1)) != 0
+            }),
             Port::Dpi => self.sru.ext_dpi[pin as usize],
         }
     }
@@ -1295,7 +1308,7 @@ impl Adsp2146x {
     pub fn set_pin(&mut self, (port, pin): (Port, u8), level: bool, link: &mut dyn CoreLink) {
         self.now = link.now();
         match port {
-            Port::Dai if (1..=20).contains(&pin) => self.sru.ext_dai[pin as usize] = level,
+            Port::Dai if (1..=20).contains(&pin) => self.sru.ext_dai[pin as usize] = Some(level),
             Port::Dpi if (1..=14).contains(&pin) => self.sru.ext_dpi[pin as usize] = level,
             _ => return,
         }

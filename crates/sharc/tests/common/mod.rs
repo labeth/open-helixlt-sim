@@ -262,6 +262,11 @@ pub const CODE: u32 = 0x9_0000;
 /// Data in block 1 (normal word).
 pub const DATA: u32 = 0xB_8000;
 
+/// The PM address just after `prog` loaded at CODE.
+pub fn code_end(prog: &[u64]) -> u32 {
+    CODE + u32::try_from(prog.len()).expect("program fits in PM")
+}
+
 /// A core with `prog` at CODE, PC there, IVT in RAM.
 pub fn machine(prog: &[u64]) -> Sharc {
     let mut s = Sharc::new(400_000_000);

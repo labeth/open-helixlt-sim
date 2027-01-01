@@ -35,6 +35,9 @@ pub mod src {
     pub const MTM: u8 = 0x0F;
     pub const SP6: u8 = 0x10;
     pub const SPILI: u8 = 0x12;
+    /// ADSP-2137x table B-2: these codes name SPI and SPIB (not priority groups).
+    pub const SPI: u8 = SPIHI;
+    pub const SPIB: u8 = SPILI;
     pub const UART0RX: u8 = 0x13;
     pub const UART0TX: u8 = 0x15;
     pub const TWI: u8 = 0x17;
@@ -152,10 +155,17 @@ impl Adsp2146x {
     }
 
     // TRLC-LINKS: REQ-SIM-008
+    /// Whether PICR source code `s` exists on this chip (`PeriphSpec::picr_sources`).
+    fn irq_source_available(&self, s: u8) -> bool {
+        self.spec().periph.has_picr_source(s)
+    }
+
+    // TRLC-LINKS: REQ-SIM-008
     fn update_lines(&mut self, link: &mut dyn CoreLink) {
         for n in 0..19 {
             let sel = self.picr_sel(n);
-            let l = sel == src::SOFT || self.irq.src_level[sel as usize];
+            let l = self.irq_source_available(sel)
+                && (sel == src::SOFT || self.irq.src_level[sel as usize]);
             if l != self.irq.line[n] {
                 self.irq.line[n] = l;
                 link.irq_line(n as u8, l);
@@ -176,6 +186,9 @@ impl Adsp2146x {
     // TRLC-LINKS: REQ-SIM-008
     /// One-shot interrupt: latches every Pn the source is routed to.
     pub(crate) fn irq_pulse(&mut self, s: u8, link: &mut dyn CoreLink) {
+        if !self.irq_source_available(s) {
+            return;
+        }
         for n in 0..19 {
             if self.picr_sel(n) == s {
                 link.irq_latch(n as u8);
@@ -389,10 +402,63 @@ impl Adsp2146x {
         self.irq.dpi_in = 0;
         self.irq.dpi_events = 0;
         // link port boot: P1I is the LP0 interrupt at reset (HWR 24-21)
-        if self.cfg.boot_cfg == 4 {
+        if self.spec().boot.supports(4) && self.cfg.boot_cfg == 4 {
             let v = (self.ir(PICR0) & !(0x1F << 5)) | ((src::LP0 as u32) << 5);
             self.ir_set(PICR0, v);
         }
         self.update_lines(link);
+    }
+}
+
+#[cfg(test)]
+mod tests_2137x {
+    use super::*;
+    use crate::tests::T;
+    use crate::{Chip, Config};
+
+    // TRLC-LINKS: REQ-SIM-008
+    #[test]
+    fn picr_21371_defaults_ack_and_reroute() {
+        let mut t = T::for_chip(
+            Chip::Adsp21371,
+            Config {
+                boot_cfg: 3,
+                ..Default::default()
+            },
+        );
+        for n in 0..19 {
+            assert_eq!(t.p.picr_sel(n), u8::try_from(n).unwrap());
+        }
+        // DAI_INT_28 falling edge -> DAIHI -> P0; reading H acknowledges (HWR 2-10).
+        t.wn("DAI_IRPTL_PRI", 1 << 28);
+        t.wn("DAI_IMASK_FE", 1 << 28);
+        t.p.dai_irq_event(28, true, &mut t.c);
+        assert!(!t.c.line[0]);
+        t.p.dai_irq_event(28, false, &mut t.c);
+        assert_eq!((t.c.line[0], t.rn("DAI_IRPTL_HS")), (true, 1 << 28));
+        assert_eq!((t.c.line[0], t.rn("DAI_IRPTL_H")), (true, 1 << 28));
+        assert!(!t.c.line[0]);
+        for (s, n) in [
+            (src::SPI, 1),
+            (src::SP7, 11),
+            (src::SP3, 4),
+            (src::SPIB, 18),
+        ] {
+            t.p.irq_pulse(s, &mut t.c);
+            assert_eq!(t.c.latched[n], 1);
+        }
+        // Remapping a held SPI source moves the level and deasserts its old line.
+        t.p.irq_level(src::SPI, true, &mut t.c);
+        assert!(t.c.line[1]);
+        let v = t.rn("PICR0");
+        t.wn("PICR0", (v & !0x3ff) | 1 | (0x1e << 5));
+        assert!(t.c.line[0]);
+        assert!(!t.c.line[1]);
+        t.p.irq_pulse(src::LP0, &mut t.c);
+        t.p.irq_level(src::LP0, true, &mut t.c);
+        t.wn("PICR3", src::LP0 as u32);
+        assert!(!t.c.line[18]);
+        t.wn("PICR3", src::SOFT as u32);
+        assert!(t.c.line[18]);
     }
 }

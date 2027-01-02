@@ -8,7 +8,7 @@
       "crateDir": "../crates/sharc",
       "harness": "proofs::circular_modify_stays_in_buffer",
       "file": "../crates/sharc/src/proofs.rs",
-      "line": 16,
+      "line": 19,
       "verdict": "successful",
       "checks": 17,
       "failedChecks": 0,
@@ -19,16 +19,16 @@
         "unsatisfiable": 0,
         "unreachable": 0
       },
-      "sourceSha256": "1e6ff08cdfb829116709b73de40dcef53e61fb86305c10db890a8db4f5a5af9d"
+      "sourceSha256": "246ace2a7f4df869e1ddb08f01a41f35977fcd6f653f23db3fedd0f3f4545899"
     },
     {
       "crate": "sharc",
       "crateDir": "../crates/sharc",
       "harness": "proofs::internal_address_resolves_inside_a_block",
       "file": "../crates/sharc/src/proofs.rs",
-      "line": 73,
+      "line": 76,
       "verdict": "successful",
-      "checks": 52,
+      "checks": 65,
       "failedChecks": 0,
       "unreachableChecks": 0,
       "covers": {
@@ -39,7 +39,27 @@
       },
       "unwind": 2,
       "unwindSource": "attribute",
-      "sourceSha256": "1e6ff08cdfb829116709b73de40dcef53e61fb86305c10db890a8db4f5a5af9d"
+      "sourceSha256": "246ace2a7f4df869e1ddb08f01a41f35977fcd6f653f23db3fedd0f3f4545899"
+    },
+    {
+      "crate": "sharc",
+      "crateDir": "../crates/sharc",
+      "harness": "proofs::normal_word_bounds_match_physical_sram",
+      "file": "../crates/sharc/src/proofs.rs",
+      "line": 99,
+      "verdict": "successful",
+      "checks": 126,
+      "failedChecks": 0,
+      "unreachableChecks": 13,
+      "covers": {
+        "total": 2,
+        "satisfied": 2,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 5,
+      "unwindSource": "attribute",
+      "sourceSha256": "246ace2a7f4df869e1ddb08f01a41f35977fcd6f653f23db3fedd0f3f4545899"
     },
     {
       "crate": "usbip",

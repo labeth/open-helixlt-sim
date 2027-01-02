@@ -26,7 +26,7 @@ env:
   NIGHTLY: nightly-2026-11-26     # Miri and cargo-fuzz only (docs/static-analysis.md)
   EMG_COMMIT: 00d3f0ed0e1ac890475ecf0a38b512ed662c35fb   # engineering-model-go v0.22.0
   # the compiler: main, as the firmware pins it in dsp/TOOLCHAIN_PIN
-  TOOLCHAIN_REF: 48253a35d69553e84f17f995d68ede110135b949
+  TOOLCHAIN_REF: 1a7dc4e13d18e0e0f3e38d0706cac9571539031b
   DENY_VERSION: '0.22.3'          # cargo-deny; the place of --config differs between versions
   KANI_VERSION: '0.68.0'          # kani-verifier; engkani record reads this version's output
 # The runners' system has its version named: gcc, clang-tidy and cppcheck come with it, and each version reports other things.

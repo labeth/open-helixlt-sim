@@ -937,6 +937,7 @@ pub trait SharcBus {
     fn ext_write(&mut self, _wr: MemWrite, _side: &mut CoreSide) -> bool {
         false
     }
+    // TRLC-LINKS: REQ-SIM-002
     /// Controller gate for CPU accesses. Debugger reads bypass the controller.
     fn ext_enabled(&mut self, _addr: u32, _write: bool, _side: &mut CoreSide) -> bool {
         true

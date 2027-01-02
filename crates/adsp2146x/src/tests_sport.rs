@@ -1059,6 +1059,7 @@ fn sport_21371_dma_signed_modify_wraps_at_19_bits() {
     assert_eq!(t.c.latched[6], 1);
 }
 
+// TRLC-LINKS: REQ-SIM-008
 fn attach_tdm_rx_lane(t: &mut T, pin: u8, (origin, period): (Ps, Ps)) {
     t.c.audio.push((
         pin,
@@ -1083,6 +1084,7 @@ fn attach_tdm_rx_lane(t: &mut T, pin: u8, (origin, period): (Ps, Ps)) {
     ));
 }
 
+// TRLC-LINKS: REQ-SIM-008
 fn write_ping_pong_tcb(t: &mut T, lane: char, (desc, buf): (u32, u32)) {
     for block in 0..2 {
         let next = desc + (1 - block) * 4 + 3;
@@ -1093,6 +1095,7 @@ fn write_ping_pong_tcb(t: &mut T, lane: char, (desc, buf): (u32, u32)) {
     t.wn(&format!("CPSP7{lane}"), (desc + 3) & 0x7FFFF);
 }
 
+// TRLC-LINKS: REQ-SIM-008
 fn verify_tdm_lane_buffer(t: &T, pin: u32, buf: u32) {
     for i in 0..32 * 8u32 {
         assert_eq!(
@@ -1151,6 +1154,7 @@ fn sport_21371_tdm_ping_pong_two_lanes() {
     assert_ne!(t.rn("IISP7B"), 0x19200);
 }
 
+// TRLC-LINKS: REQ-SIM-008
 fn fill_tx_block(t: &mut T, (desc, next): (u32, u32), (buf, tag): (u32, u32)) {
     for (i, w) in [next, 128, 1, buf].into_iter().enumerate() {
         t.c.wr(desc + u32::try_from(i).unwrap(), w);
